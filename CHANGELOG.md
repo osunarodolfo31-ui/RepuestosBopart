@@ -1,5 +1,12 @@
 # CHANGELOG — Repuesto BoParts
 
+## Apps Script v28.33 — la recepcion arranca el stock
+
+- Producto sin conteo que llega en una compra: conteo 0 un minuto antes de la recepcion + lo recibido (CONTEOS tipo
+  RECEPCION). Ya no cae en la cola de conteo inicial.
+- Las compras usan la hora de la recepcion para el stock (antes 23:59): una recepcion de la manana ya no se suma
+  otra vez a un conteo hecho esa tarde. Solo cambia Code.gs.
+
 ## inventario v3.0 — build 2026-11-26.1 — inventario y fotos en una sola pantalla
 
 - Cada producto con miniatura, puntos de fotos (n/3) y tres botones: Contar, Foto, Detalle. Filtro nuevo "Sin foto".

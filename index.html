@@ -1,7 +1,14 @@
 <!DOCTYPE html>
 <!--
   Repuesto BoParts — index.html
-  VERSION: v11.7 (2026-11-13) | build 2026-11-26.1 | requiere Apps Script v28.20
+  VERSION: v11.8 (2026-11-30) | build 2026-11-30.1 | requiere Apps Script v28.20
+  v11.8: LA TASA BCV Y LA DE TRABAJO SE QUEDABAN VIEJAS. Solo se pedian al abrir la pagina; un telefono o una
+  computadora con la lista abierta desde dias atras seguia con el BCV de ese dia, y dos aparatos daban distinto
+  precio en $ BCV para los mismos Bs (30/11: 15,56 en la PC y 15,44 en el telefono, con BCV 928,55 vigente).
+  Causa de fondo: al abrir, las tasas se pedian antes de tener la sesion (sin token) y el script las rechazaba en
+  silencio; ahora se piden despues del login. Ademas se piden al tocar Actualizar, al volver a la pantalla y cada 10 minutos, y el badge
+  muestra el numero con el que se esta calculando (BCV 928,55 / Cashea 928,55) para que se vea a simple vista.
+  VERSION anterior: v11.7 (2026-11-13) | build 2026-11-26.2 | requiere Apps Script v28.20
   v11.7: modo CASHEA (pedido del operador de tienda). Tercera opcion en el badge de tasa: cada producto muestra en
   grande el monto que se carga en la app Cashea, en $ BCV ((precio x tasa de trabajo) x (1 + recargo) / BCV), y
   sus Bs. El recargo sale de CONFIG (30%). En la ficha de cualquier producto aparece tambien "Con Cashea". En los
@@ -321,13 +328,13 @@
   </div>
 </div>
 
-<script src="boparts_sesion.js?v=2026-11-26.1"></script>
+<script src="boparts_sesion.js?v=2026-11-30.1"></script>
 <script>
 
 
 // v10: la lista viene del script, no del CSV publicado. Asi LISTA DE PRODUCTOS puede dejar de estar publicada.
 const SCRIPT_URL_SESION = 'https://script.google.com/macros/s/AKfycbwSOG2btzrvEt-VklzXY8_LlYlkT2nGACRNK2gt61t3gDRs8ZDsmUFRhN99teDTKIlsSg/exec';
-const APP_VERSION = 'v11.7';
+const APP_VERSION = 'v11.8';
 var VER_SCRIPT = '?';
 /* v11.3: el sello mentia de otra forma. La version salia tambien de la LISTA GUARDADA en el telefono,
    que puede ser de hace dias, asi que la pantalla podia decir "script v21.4" con un v25 desplegado.
@@ -399,7 +406,9 @@ function pintarModo() {
   const badge = document.getElementById('tasaBadge');
   if (badge) { badge.classList.toggle('bcv', modoPrecio === 'bcv'); badge.classList.toggle('cashea', modoPrecio === 'cashea'); }
   const tv = document.getElementById('tasaVal');
-  if (tv) tv.textContent = modoPrecio === 'bcv' ? 'Tasa · BCV' : modoPrecio === 'cashea' ? 'Cashea' : 'Tasa';
+  // v11.8: el badge dice con que numero se calcula; si dos aparatos no coinciden, se ve sin abrir nada.
+  const bcvTxt = hayBCV() ? ' ' + TASA_BCV.toLocaleString('es-VE', {maximumFractionDigits:2}) : '';
+  if (tv) tv.textContent = modoPrecio === 'bcv' ? 'BCV' + bcvTxt : modoPrecio === 'cashea' ? 'Cashea' + bcvTxt : 'Tasa';
 
   const b1 = document.getElementById('modoUsd'), b2 = document.getElementById('modoBcv'), b3 = document.getElementById('modoCas');
   if (!b1) return;
@@ -479,6 +488,7 @@ function guardarCache(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
    puede pasar en el mostrador: el vendedor tenia precios, toco refrescar, y se quedo sin nada.
    Ahora la cache se guarda siempre como respaldo y solo se reemplaza cuando llega algo mejor. */
 function loadData(force) {
+  if (force) sincronizarTasa();          // v11.8: Actualizar tambien trae las tasas del dia
   var icon = document.getElementById('refreshIcon');
   icon.classList.add('spinning');
   var cText = leerCache(CACHE_KEY);
@@ -617,7 +627,9 @@ function aplicarDatos(text, equivText) {
 // v11.1: el badge ya no muestra el numero de la tasa, muestra con cual se esta trabajando.
 function updateTasaBadge() { pintarModo(); }
 var TASA_FECHA = localStorage.getItem('boparts_tasa_fecha') || '';
+var ULT_SYNC_TASA = 0;
 function sincronizarTasa() {
+  ULT_SYNC_TASA = Date.now();
   fetch(SCRIPT_URL_CONFIG + '?action=config&t=' + Date.now())
     .then(r => r.json())
     .then(d => {
@@ -853,11 +865,21 @@ document.getElementById('filters').addEventListener('click', e => {
 updateTasaBadge();
 // v10: con el login encendido se pide la sesion antes de cargar; con el apagado arranca directo.
 // alEntrar() lo llama el modulo de sesion apenas el PIN es correcto.
-function alEntrar() { loadData(true); }
+function alEntrar() { loadData(true); }   // v11.8: loadData(true) ya trae las tasas, con la sesion lista
 if (modoPrecio !== 'usd' && !hayBCV()) modoPrecio = 'usd';   // sin tasa BCV no se puede dar ese precio
 pintarModo();
-revisarSesion(function() { loadData(); });
-sincronizarTasa();
+// v11.8: las tasas se piden DESPUES de tener la sesion. Antes se pedian de una vez, sin token: con el login
+// encendido el script respondia "sin sesion" y la tasa BCV nunca se actualizaba al abrir la lista. Se espera
+// a que la pagina termine de cargar porque parseNum vive en el ultimo bloque de script.
+function arrancar() { revisarSesion(function() { loadData(); sincronizarTasa(); }); }
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', arrancar); else arrancar();
+// v11.8: la lista suele quedar abierta dias en el telefono y en la PC. Se vuelven a pedir las tasas al regresar
+// a la pantalla (si pasaron mas de 2 minutos) y cada 10 minutos mientras esta abierta.
+document.addEventListener('visibilitychange', function() {
+  if (document.visibilityState === 'visible' && Date.now() - ULT_SYNC_TASA > 120000) sincronizarTasa();
+});
+window.addEventListener('focus', function() { if (Date.now() - ULT_SYNC_TASA > 120000) sincronizarTasa(); });
+setInterval(function() { if (document.visibilityState === 'visible') sincronizarTasa(); }, 600000);
 
 function shareProduct(idx) {
   const p = PRODUCTS[idx];

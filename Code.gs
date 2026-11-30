@@ -1,6 +1,23 @@
 /**
  * Repuesto BoParts — Code.gs
- * VERSION: v28.32 (2026-11-22) | medicion de tiempos (fase 0)
+ * VERSION: v28.34 (2026-11-26) | modo de inventario: transicion y normal
+ *
+ * v28.34 — MODO DE INVENTARIO (CONFIG B22/B23). TRANSICION: etapa de conteos iniciales, como hasta ahora. NORMAL:
+ *   no existe "sin conteo"; un producto sin conteo nacio despues del cierre y su stock arranca en 0 (suma compras,
+ *   resta ventas y consumo desde siempre). Contar es siempre RECUENTO. tipo=cerrar_transicion {confirmar:'CERRAR'}
+ *   (solo socios) pasa de uno a otro: los que no se contaron quedan en 0 en ese momento (CONTEOS tipo
+ *   CIERRE_TRANSICION). action=stock devuelve modoInventario, cierreInventario y por producto origen (CONTEO / ALTA)
+ *   y revisar (stock negativo: hay que recontar). Sin conteo, en transicion, ahora trae lo vendido y comprado
+ *   desde siempre (solo informativo). La recepcion ya no toca LISTA en modo NORMAL.
+ *
+ * VERSION anterior: v28.33 (2026-11-26) | la recepcion arranca el stock
+ *
+ * v28.33 — Un producto SIN conteo que llega en una compra ya no va a la cola de conteo inicial: al guardar la
+ *   recepcion se le pone conteo 0 un minuto antes y la compra suma lo recibido (CONTEOS tipo RECEPCION).
+ *   Ademas, las compras usan la HORA de la recepcion (COMPRAS C) para el stock: antes contaban como 23:59 y una
+ *   recepcion de la manana se sumaba otra vez a un conteo hecho esa tarde.
+ *
+ * VERSION anterior: v28.32 (2026-11-22) | medicion de tiempos (fase 0)
  *
  * v28.32 — MEDICION. doGet/doPost anotan cuanto tarda cada accion por dentro (SERVIDOR) y cuanto espero el telefono
  *   (CLIENTE, lo manda la app en la llamada siguiente como _ct). Van a la hoja TIEMPOS: FECHA_HORA, ORIGEN, METODO,
@@ -683,7 +700,7 @@ var PERMISOS_POST = {
   tarea_marcar:'VENDEDOR', tarea_propia:'VENDEDOR', demanda_estado:'VENDEDOR',
   costeo:'SOCIO', cxp_abono:'SOCIO', conteo_revision:'SOCIO', devolucion:'SOCIO', apartado_cerrar:'SOCIO',
   tasa:'SOCIO', bcv_auto:'SOCIO', socio:'SOCIO', liquidar_aliado:'SOCIO', precio:'SOCIO', tarea_def:'SOCIO',
-  anular_venta:'SOCIO', mov_cuenta:'SOCIO', anular_gasto:'SOCIO', consumo_interno:'SOCIO', region:'SOCIO', cambiar_cliente:'SOCIO', cashea_config:'SOCIO', cashea_liquidar:'SOCIO', pago_banco_estado:'SOCIO'
+  anular_venta:'SOCIO', mov_cuenta:'SOCIO', anular_gasto:'SOCIO', consumo_interno:'SOCIO', region:'SOCIO', cambiar_cliente:'SOCIO', cashea_config:'SOCIO', cashea_liquidar:'SOCIO', cerrar_transicion:'SOCIO', pago_banco_estado:'SOCIO'
 };
 
 // v27 — FALLA CERRADO (auditoria #5). Antes, si CONFIG no se podia leer o B15 traia cualquier cosa
@@ -918,7 +935,7 @@ function claveDePost_(data) {
 // OJO: esta constante es lo que ven las apps en el menu. Se habia quedado en v21.4 mientras el
 // encabezado ya decia v24, asi que el sello de version — que existe justamente para saber si lo
 // desplegado es lo que crees — estaba mintiendo. Cada version nueva se cambia AQUI tambien.
-var VERSION_SCRIPT = 'v28.32';
+var VERSION_SCRIPT = 'v28.34';
 
 function json_(obj) {
   // La version viaja en cada respuesta: es la forma rapida de saber si lo desplegado es lo que crees
@@ -1509,6 +1526,10 @@ function doPostReal_(e) {
     if (data.tipo === 'pago_banco_estado') {
       var lkP = LockService.getScriptLock(); lkP.waitLock(10000);
       try { return json_(cambiarEstadoPagoBanco_(ss, data, quien)); } finally { SpreadsheetApp.flush(); lkP.releaseLock(); }
+    }
+    if (data.tipo === 'cerrar_transicion') {
+      var lkCT = LockService.getScriptLock(); lkCT.waitLock(20000);
+      try { return json_(cerrarTransicion_(ss, data, quien)); } finally { SpreadsheetApp.flush(); lkCT.releaseLock(); }
     }
     if (data.tipo === 'cashea_liquidar') {
       var lkCL = LockService.getScriptLock(); lkCL.waitLock(20000);
@@ -2702,7 +2723,44 @@ function guardarCompra_(ss, d) {
   shC.appendRow([d.idCompra||'', fecha, d.hora||'', d.proveedor, d.factura||'', d.recibidoPor||'', lineas.length, unidades,
                  'PENDIENTE COSTO', '', fotosOk_(d.fotoUrl), d.notas||'', '', '']);
   formatoFecha_(shC, shC.getLastRow(), 2);
-  return {nuevos:nuevos, asignados:asignados};
+  var iniciados = [];
+  try { iniciados = stockPorRecepcion_(ss, d, lineas); } catch (eS) { Logger.log('stockPorRecepcion_: ' + eS); }
+  return {nuevos:nuevos, asignados:asignados, stockIniciado:iniciados.length};
+}
+
+// v28.33 — LA RECEPCION ARRANCA EL STOCK. Un producto que nunca se ha contado y llega en una compra no va a la cola
+// de "conteo inicial": la recepcion ya confirmo cuanto llego. Se le pone conteo 0 un minuto ANTES de la recepcion
+// y la compra suma lo recibido (stock = recibido - lo que se venda despues). Queda en CONTEOS como tipo RECEPCION.
+// Solo aplica a productos SIN conteo: si ya tenia conteo, la compra simplemente suma, como siempre.
+function stockPorRecepcion_(ss, d, lineas) {
+  if (modoInventario_(ss).modo === 'NORMAL') return [];        // v28.34: en modo normal todo nace en 0 solo
+  var shL = ss.getSheetByName('LISTA DE PRODUCTOS');
+  if (!shL || shL.getLastRow() < 3) return [];
+  var inst = instante_(fechaVE_(d.fecha), d.hora || '');
+  if (!inst || /23:59$/.test(inst) && !d.hora) inst = Utilities.formatDate(new Date(), TZ_VE, 'yyyy-MM-dd HH:mm');
+  var corte = new Date(Utilities.parseDate(inst, TZ_VE, 'yyyy-MM-dd HH:mm').getTime() - 60000);
+  var vals = shL.getRange(3, 1, shL.getLastRow() - 2, COL_STK_FECHA).getValues();
+  var fila = {};
+  vals.forEach(function(r, i) {
+    var k = String(r[0] || '').trim().toUpperCase();
+    if (k && !fila[k]) fila[k] = {n:i + 3, prod:String(r[2] || ''), sin:(r[COL_STK - 1] === '' || r[COL_STK - 1] === null) || !r[COL_STK_FECHA - 1]};
+  });
+  var ct = hojaAp_(ss, 'CONTEOS', ['FECHA','HORA','CODIGO','PRODUCTO','CONTADO','ESPERADO','DIFERENCIA','TIPO',
+    'CONTADO_POR','ESTADO','CAUSA','PENALIDAD_USD','REVISADO_POR','FECHA_REVISION','NOTAS']);
+  var hecho = {}, out = [];
+  lineas.forEach(function(l) {
+    var k = String(l.codigo || '').trim().toUpperCase(), f = fila[k];
+    if (!k || hecho[k] || !f || !f.sin || !(Number(l.cantidad) > 0)) return;
+    hecho[k] = true;
+    shL.getRange(f.n, COL_STK).setValue(0);
+    shL.getRange(f.n, COL_STK_FECHA).setValue(corte).setNumberFormat('dd/MM/yyyy HH:mm');
+    ct.appendRow([corte, Utilities.formatDate(corte, TZ_VE, 'HH:mm'), String(l.codigo).trim(), f.prod || l.producto || '', 0, '', '', 'RECEPCION',
+                  d.recibidoPor || '', 'INICIAL', '', '', '', '',
+                  'Stock inicia con la compra ' + (d.idCompra || '') + ' (' + (d.proveedor || '') + (d.factura ? ' fact ' + d.factura : '') + '): recibidas ' + l.cantidad]);
+    formatoFecha_(ct, ct.getLastRow(), 1);
+    out.push(k);
+  });
+  return out;
 }
 
 // ============================================================
@@ -2935,6 +2993,7 @@ function leerConfig_(ss) {
           redondeoTope:casN(cfg ? cfg.getRange('B21').getValue() : '', 2),
           estadoDefecto:estadoDef || 'Lara', ciudadDefecto:estadoDef ? ciudadDef : 'Barquisimeto',
           factura:factura, control:control, controlHasta:controlHasta,
+          inventarioModo:modoInventario_(ss).modo, inventarioCierre:modoInventario_(ss).cierre,   // v28.34
           controlRestantes:(controlHasta && control) ? (controlHasta - control) : 0};
 }
 
@@ -3703,10 +3762,17 @@ function movimientosDesde_(ss, desdePorCodigo) {
   }
   var com = ss.getSheetByName('COMPRAS_DETALLE');
   if (com && com.getLastRow() >= 2) {
+    // v28.33 — la hora de la recepcion esta en COMPRAS (C). Sin ella cada compra contaba como 23:59 de su dia: una
+    // recepcion de la manana se sumaba OTRA VEZ al conteo hecho esa misma tarde (ya estaba en el estante).
+    var horaCompra = {}, cab = ss.getSheetByName('COMPRAS');
+    if (cab && cab.getLastRow() >= 2) cab.getRange(2, 1, cab.getLastRow() - 1, 3).getValues().forEach(function(r) {
+      var id = String(r[0] || '').trim(); if (id) horaCompra[id] = r[2];
+    });
     com.getRange(2, 1, com.getLastRow() - 1, 10).getValues().forEach(function(r) {
       var cod = String(r[3] || '').trim().toUpperCase();
       if (!cod || !desdePorCodigo[cod]) return;
-      var t = instante_(r[1], '');
+      var hc = horaCompra[String(r[0] || '').trim()];
+      var t = instante_(r[1], hc instanceof Date ? Utilities.formatDate(hc, TZ_VE, 'HH:mm') : (hc || ''));
       if (!t || t <= desdePorCodigo[cod]) return;
       mov[cod] = mov[cod] || {vendido:0, comprado:0};
       mov[cod].comprado += Number(r[5]) || 0;
@@ -3786,12 +3852,17 @@ function calcularStock_(ss, codigo, excluirApartado) {
     });
   }
 
-  var desde = {};
+  var desde = {}, modoInv = modoInventario_(ss);
+  var DESDE_SIEMPRE = '0000-01-01 00:00';
   vals.forEach(function(r) {
     var cod = String(r[0] || '').trim().toUpperCase();
     var v = r[COL_STK_FECHA - 1];
-    if (!cod || !v) return;
+    if (!cod) return;
     if (hayFiltro && !filtros[cod]) return;      // v27: con filtro, solo se recorren esos movimientos
+    // v28.34 — sin conteo: se miran todos sus movimientos. En NORMAL son su stock (nacio en 0); en TRANSICION solo
+    // se informan (cuanto se ha vendido y comprado) y el stock sigue sin saberse.
+    var sinC = r[COL_STK - 1] === '' || r[COL_STK - 1] === null;
+    if (!v || sinC) { if (sinC && !desde[cod]) desde[cod] = DESDE_SIEMPRE; return; }
     // La celda del conteo guarda fecha y hora: ese es el corte exacto
     desde[cod] = esFecha_(v) ? Utilities.formatDate(v, TZ_VE, 'yyyy-MM-dd HH:mm') : (iso_(v) ? iso_(v) + ' 00:00' : '');
     if (!desde[cod]) delete desde[cod];
@@ -3807,17 +3878,83 @@ function calcularStock_(ss, codigo, excluirApartado) {
     var corte = desde[cod] || '';
     var tiene = fecha && contado !== '' && contado !== null;
     var m = mov[cod] || {vendido:0, comprado:0};
-    var stk = tiene ? (Number(contado) || 0) + m.comprado - m.vendido - (m.consumido || 0) : null;
+    var alta = !tiene && modoInv.modo === 'NORMAL';                 // v28.34: creado despues del cierre, nace en 0
+    if (alta) { contado = 0; corte = DESDE_SIEMPRE; }
+    var stk = (tiene || alta) ? (Number(contado) || 0) + m.comprado - m.vendido - (m.consumido || 0) : null;
     var ap = apartado[cod] || 0;
     out.push({codigo:String(r[0] || '').trim(), producto:String(r[2] || '').trim(), categoria:String(r[3] || '').trim(),
               costo:Number(r[7]) || 0, precio:Number(r[8]) || 0,
-              contado:tiene ? Number(contado) || 0 : null, fechaConteo:tiene ? fecha : '', corteConteo:tiene ? corte : '',
+              contado:(tiene || alta) ? Number(contado) || 0 : null, fechaConteo:tiene ? fecha : '', corteConteo:tiene ? corte : '',
+              origen:tiene ? 'CONTEO' : (alta ? 'ALTA' : ''),         // v28.34
+              revisar:stk !== null && stk < 0,                       // v28.34: stock negativo = hay que recontar
               vendido:m.vendido, comprado:m.comprado, consumido:m.consumido || 0,
               stock:stk,
               apartado:ap,                                         // v27
               disponible:stk === null ? null : stk - ap});         // v27: sin conteo no se sabe, no se inventa
   });
-  return {ok:true, productos:out};
+  return {ok:true, productos:out, modoInventario:modoInv.modo, cierreInventario:modoInv.cierre};
+}
+
+// v28.34 — MODO DE INVENTARIO. CONFIG B22 = TRANSICION (vacio) o NORMAL; B23 = fecha y hora del cierre.
+//   TRANSICION: arranque de una tienda. Los productos del catalogo que nadie ha contado salen "sin conteo" y van a la
+//     cola de conteo inicial. Lo que entra por compra arranca con lo recibido (v28.33).
+//   NORMAL: ya no existe "sin conteo". Todo producto tiene stock: si no tiene conteo es porque se creo despues del
+//     cierre, y nace en 0 (suma lo comprado y resta lo vendido desde siempre). Contar es siempre RECUENTO.
+//   El paso de uno a otro lo hace un socio con cerrar_transicion: los que quedan sin contar pasan a 0 en esa fecha.
+var CFG_MODO_INV = 'B22', CFG_CIERRE_INV = 'B23';
+var MODO_INV_CACHE_ = null;
+function modoInventario_(ss) {
+  if (MODO_INV_CACHE_) return MODO_INV_CACHE_;
+  var modo = 'TRANSICION', cierre = '';
+  try {
+    var cfg = ss.getSheetByName('CONFIG');
+    if (cfg) {
+      var v = cfg.getRange(CFG_MODO_INV + ':' + CFG_CIERRE_INV).getValues();
+      if (String(v[0][0] || '').trim().toUpperCase() === 'NORMAL') modo = 'NORMAL';
+      var f = v[1][0];
+      cierre = esFecha_(f) ? Utilities.formatDate(f, TZ_VE, 'yyyy-MM-dd HH:mm') : String(f || '');
+    }
+  } catch (e) {}
+  MODO_INV_CACHE_ = {modo:modo, cierre:cierre};
+  return MODO_INV_CACHE_;
+}
+function cerrarTransicion_(ss, d, quien) {
+  if (String(d.confirmar || '').trim().toUpperCase() !== 'CERRAR') throw rechazo_('Para cerrar la transicion escribe CERRAR');
+  var actual = modoInventario_(ss);
+  if (actual.modo === 'NORMAL') return {ok:true, tipo:'cerrar_transicion', repetida:true, cierre:actual.cierre, productos:0};
+  var sh = ss.getSheetByName('LISTA DE PRODUCTOS');
+  if (!sh || sh.getLastRow() < 3) throw rechazo_('No hay productos');
+  var n = sh.getLastRow() - 2, ahora = new Date();
+  var vals = sh.getRange(3, 1, n, COL_STK_FECHA).getValues();
+  var op = sh.getRange(3, COL_STK, n, 2).getValues();
+  var visto = {}, filas = [], quienN = (quien && quien.nombre) || d.quien || '';
+  var hora = Utilities.formatDate(ahora, TZ_VE, 'HH:mm');
+  vals.forEach(function(r, i) {
+    var k = String(r[0] || '').trim().toUpperCase();
+    if (!k || visto[k]) return;
+    visto[k] = true;
+    if (r[COL_STK - 1] !== '' && r[COL_STK - 1] !== null) return;      // ya tiene conteo
+    op[i][0] = 0; op[i][1] = ahora;
+    filas.push([ahora, hora, String(r[0]).trim(), String(r[2] || ''), 0, '', '', 'CIERRE_TRANSICION', quienN, 'INICIAL', '', '', '', '',
+                'Fin de la etapa de conteos iniciales: no se habia contado, queda en 0 desde el cierre']);
+  });
+  if (filas.length) {
+    sh.getRange(3, COL_STK, n, 2).setValues(op);
+    sh.getRange(3, COL_STK_FECHA, n, 1).setNumberFormat('dd/MM/yyyy HH:mm');
+    var ct = hojaAp_(ss, 'CONTEOS', ['FECHA','HORA','CODIGO','PRODUCTO','CONTADO','ESPERADO','DIFERENCIA','TIPO',
+      'CONTADO_POR','ESTADO','CAUSA','PENALIDAD_USD','REVISADO_POR','FECHA_REVISION','NOTAS']);
+    var r0 = ct.getLastRow() + 1;
+    asegurarFilas_(ct, r0 + filas.length - 1);
+    ct.getRange(r0, 1, filas.length, filas[0].length).setValues(filas);
+    ct.getRange(r0, 1, filas.length, 1).setNumberFormat('dd/MM/yyyy');
+  }
+  var cfg = ss.getSheetByName('CONFIG');
+  cfg.getRange('A22:C23').setValues([['INVENTARIO_MODO', 'NORMAL', 'TRANSICION = conteos iniciales; NORMAL = todo producto tiene stock'],
+                                     ['INVENTARIO_CIERRE', ahora, 'Cierre de la transicion por ' + quienN]]);
+  cfg.getRange(CFG_CIERRE_INV).setNumberFormat('dd/MM/yyyy HH:mm');
+  MODO_INV_CACHE_ = null;
+  return {ok:true, tipo:'cerrar_transicion', repetida:false, productos:filas.length,
+          cierre:Utilities.formatDate(ahora, TZ_VE, 'yyyy-MM-dd HH:mm')};
 }
 
 function guardarConteo_(ss, d) {
@@ -6048,7 +6185,7 @@ function fichaProducto_(ss, codigo) {
       if (String(d[2] || '').trim().toUpperCase() !== cod) return;
       movs.push({fecha:iso_(d[0]), hora:String(d[1] || ''), tipo:'CONTEO', cantidad:Number(d[4]) || 0,
                  precio:0, quien:String(d[8] || ''),
-                 ref:(d[7] === 'INICIAL' ? 'conteo inicial' : 'recuento') +
+                 ref:({INICIAL:'conteo inicial', RECEPCION:'arranca con la compra', CIERRE_TRANSICION:'cierre de transicion: queda en 0'}[d[7]] || 'recuento') +
                      (d[6] !== '' && d[6] !== null ? ' · diferencia ' + d[6] : '')});
     });
   }
@@ -6076,7 +6213,8 @@ function fichaProducto_(ss, codigo) {
     costo:costo, precio:precio, margen:(costo > 0 && precio > 0) ? Math.round((precio / costo - 1) * 100) : null,
     ref:String(r[10] || ''), fila:fila,
     contado:(p.contado === undefined ? null : p.contado), fechaConteo:p.fechaConteo || '',
-    vendido:p.vendido || 0, comprado:p.comprado || 0, stock:(p.stock === undefined ? null : p.stock)
+    vendido:p.vendido || 0, comprado:p.comprado || 0, stock:(p.stock === undefined ? null : p.stock),
+    origen:p.origen || '', revisar:!!p.revisar
   }, movimientos:movs.slice(0, 100), total:movs.length};
 }
 

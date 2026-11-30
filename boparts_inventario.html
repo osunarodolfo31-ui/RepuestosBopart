@@ -1,7 +1,12 @@
 <!DOCTYPE html>
 <!--
   Repuesto BoParts — boparts_inventario.html
-  VERSION: v3.0 (2026-11-26) | build 2026-11-26.1 | requiere Apps Script v28.8
+  VERSION: v3.1 (2026-11-26) | build 2026-11-30.1 | requiere Apps Script v28.34
+  v3.1: MODO DE INVENTARIO. Arriba, el avance de la etapa de conteos iniciales (cuantos contados y cuantos faltan);
+  un socio puede cerrarla (escribiendo CERRAR): lo que no se conto queda en 0 y el inventario pasa a modo NORMAL.
+  En modo normal desaparece "Sin contar": un producto nuevo nace en 0 y suma lo que llega. Pestana Revisar: los que
+  tienen stock negativo (el sistema dice menos de lo que se vendio: hay que recontarlos).
+  VERSION anterior: v3.0 (2026-11-26) | build 2026-11-26.1 | requiere Apps Script v28.8
   v3.0: INVENTARIO Y FOTOS EN UNA SOLA PANTALLA. Una lista de productos (buscador, filtros Sin contar / Sin foto /
   Contados / Mas vendidos / Todos, categorias y paginas) y en cada producto tres botones: CONTAR (a ciegas, como
   siempre), FOTO (las 3 fotos del catalogo: camara o galeria, se suben a Cloudinary y se guardan) y DETALLE. El
@@ -277,13 +282,16 @@ select option{background:#1E1E1E;color:var(--ink)}
     <div class="cominfo" style="margin-top:10px">Cuenta lo que ves en el estante. La app no te muestra cuanto deberia haber: eso se compara despues de guardar.<br>Lo que se venda despues de contar se descuenta solo; lo vendido antes ya esta reflejado en lo que contaste.</div>
   </div>
 
+  <div class="section" id="modoBox" style="display:none"></div>
+
   <div class="section">
     <div class="stitle">Buscar producto</div>
     <div class="field wrap">
       <input type="search" id="buscar" placeholder="Nombre o codigo..." autocomplete="off" oninput="PAG_INV=1;pintar()">
     </div>
     <div class="tabs" id="tabs">
-      <button class="tab on" data-f="sin">Sin contar</button>
+      <button class="tab on" data-f="sin" id="tabSin">Sin contar</button>
+      <button class="tab" data-f="revisar" id="tabRev">Revisar</button>
       <button class="tab" data-f="sinfoto">Sin foto</button>
       <button class="tab" data-f="con">Contados</button>
       <button class="tab" data-f="movidos">Los que mas se venden</button>
@@ -328,6 +336,13 @@ select option{background:#1E1E1E;color:var(--ink)}
   <div class="sheet" style="padding-top:12px">
     <div id="fichaBox"></div>
     <button class="nbtn nbtn-s" style="margin-top:8px" onclick="cerrarFicha()">Cerrar</button>
+  </div>
+</div>
+
+<div class="overlay" id="ovCierre" onclick="if(event.target===this)cerrarCierre()">
+  <div class="sheet">
+    <div class="sheet-title">Cerrar la etapa de conteos iniciales</div>
+    <div id="ciBody"></div>
   </div>
 </div>
 
@@ -402,7 +417,7 @@ select option{background:#1E1E1E;color:var(--ink)}
   </div>
 </div>
 
-<script src="boparts_sesion.js?v=2026-11-26.1"></script>
+<script src="boparts_sesion.js?v=2026-11-30.1"></script>
 <script>
 
 
@@ -415,7 +430,8 @@ function sellarVersion(d) {
   if (t) t.textContent = 'app ' + APP_VERSION + ' \u00b7 script ' + VER_SCRIPT;
   return d;
 }
-var APP_VERSION = 'v3.0';
+var APP_VERSION = 'v3.1';
+var MODO_INV = 'TRANSICION', CIERRE_INV = '', FILTRO_URL = false;
 var STOCK = [], filtro = 'sin', actual = null;
 
 document.getElementById('fechaHdr').textContent = APP_VERSION + ' · ' + new Date().toLocaleDateString('es-VE', {weekday:'long', day:'numeric', month:'long'});
@@ -431,7 +447,7 @@ function fijarQuien() {
 // ?f=sinfoto (viene de boparts_fotos.html) y ?codigo=X abren directo
 (function() {
   var q = new URLSearchParams(location.search), f = q.get('f');
-  if (f) { filtro = f; [].forEach.call(document.querySelectorAll('#tabs .tab'), function(t) { t.classList.toggle('on', t.dataset.f === f); }); }
+  if (f) { filtro = f; FILTRO_URL = true; [].forEach.call(document.querySelectorAll('#tabs .tab'), function(t) { t.classList.toggle('on', t.dataset.f === f); }); }
   if (q.get('codigo')) document.getElementById('buscar').value = q.get('codigo');
 })();
 document.getElementById('selQ').addEventListener('change', function() {
@@ -459,6 +475,7 @@ function cargar() {
       var d = res[0], pr = res[1];
       if (!d || !d.ok) throw new Error('sin datos');
       sellarVersion(d);
+      MODO_INV = d.modoInventario || 'TRANSICION'; CIERRE_INV = d.cierreInventario || '';
       PROD = {};
       if (pr && pr.ok) (pr.filas || []).forEach(function(r) {
         var c = String(r[0] || '').trim(); if (!c) return;
@@ -471,6 +488,7 @@ function cargar() {
         p.fotos = x.fotos || ['', '', ''];
         return p;
       });
+      pintarModo();
       pintar();
     })
     .catch(function(e) { document.getElementById('lista').innerHTML = '<div class="cart-empty" style="color:var(--red)">No se pudo cargar: ' + escHtml(e.message) + '</div>'; });
@@ -481,12 +499,14 @@ function pintar() {
   var lista = STOCK.filter(function(p) {
     if (q && norm(p.producto + ' ' + p.codigo).indexOf(q) < 0) return false;
     if (filtro === 'sin') return p.contado === null;
+    if (filtro === 'revisar') return !!p.revisar;
     if (filtro === 'con') return p.contado !== null;
     if (filtro === 'movidos') return p.vendido > 0;
     if (filtro === 'sinfoto') return nFotos(p) === 0;
     return true;
   });
   if (filtro === 'movidos') lista.sort(function(a, b) { return b.vendido - a.vendido; });
+  if (filtro === 'revisar') lista.sort(function(a, b) { return a.stock - b.stock; });
   document.getElementById('catInv').innerHTML = htmlCategorias(lista, CAT_INV, 'elegirCatInv');
   lista = lista.filter(function(p) { return enCategoria(p, CAT_INV); });
   var pg = paginar(lista, PAG_INV); PAG_INV = pg.pagina;
@@ -506,12 +526,13 @@ function pintar() {
       '<div class="row">' +
         (tieneStock
           ? '<div><span class="stk' + (p.stock <= 0 ? ' bajo' : '') + '">' + p.stock + '</span>' +
-            '<span class="mt"> en stock · contado ' + p.contado + ' el ' + fechaES(p.fechaConteo) +
+            '<span class="mt"> en stock · ' + (p.origen === 'ALTA' ? 'nacio en 0' : 'contado ' + p.contado + ' el ' + fechaES(p.fechaConteo)) +
             (p.vendido || p.comprado ? ' · +' + p.comprado + ' / -' + p.vendido : '') +
             (p.consumido ? ' · uso interno -' + p.consumido : '') + '</span>' +
             (p.apartado ? '<div class="mt" style="color:var(--brand)">' + p.apartado + ' apartado · disponible <b>' + p.disponible + '</b></div>' : '') +
             '</div>'
-          : '<div><span class="stk sin">Sin conteo</span>' + (p.vendido ? '<span class="mt"> · se vendieron ' + p.vendido + '</span>' : '') + '</div>') +
+          : '<div><span class="stk sin">Sin conteo</span>' + (p.vendido ? '<span class="mt"> · se han vendido ' + p.vendido + '</span>' : '') + '</div>') +
+        (p.revisar ? '<div class="mt" style="color:var(--red);font-weight:600">Negativo: se vendio mas de lo que el sistema tenia. Recuentalo.</div>' : '') +
       '</div><div class="acts">' +
         '<button class="tab' + (tieneStock ? '' : ' on') + '" onclick="abrir(\'' + escAttr(p.codigo) + '\')">' + (tieneStock ? 'Recontar' : 'Contar') + '</button>' +
         '<button class="tab' + (nf ? '' : ' on') + '" onclick="abrirFotos(\'' + escAttr(p.codigo) + '\')">📷 Foto ' + nf + '/3</button>' +
@@ -520,6 +541,72 @@ function pintar() {
   });
   h += htmlPaginas(pg, 'irPaginaInv');
   document.getElementById('lista').innerHTML = h;
+}
+
+// v3.1 — MODO DE INVENTARIO
+function pintarModo() {
+  var box = document.getElementById('modoBox');
+  var tabSin = document.getElementById('tabSin'), tabRev = document.getElementById('tabRev');
+  var nRev = STOCK.filter(function(p) { return p.revisar; }).length;
+  tabRev.textContent = 'Revisar' + (nRev ? ' (' + nRev + ')' : '');
+  if (MODO_INV === 'NORMAL') {
+    tabSin.style.display = 'none';
+    if (filtro === 'sin') {
+      filtro = nRev ? 'revisar' : 'todos';
+      [].forEach.call(document.querySelectorAll('#tabs .tab'), function(t) { t.classList.toggle('on', t.dataset.f === filtro); });
+    }
+    box.style.display = '';
+    box.innerHTML = '<div class="cominfo">Inventario en <b>modo normal</b>' + (CIERRE_INV ? ' desde el ' + fechaES(CIERRE_INV.slice(0, 10)) : '') +
+      '. Todo producto lleva stock: uno nuevo nace en 0 y suma lo que llega en las compras.' +
+      (nRev ? ' <b style="color:var(--red)">' + nRev + ' con stock negativo para recontar.</b>' : '') + '</div>';
+    return;
+  }
+  tabSin.style.display = '';
+  var total = STOCK.length, sin = STOCK.filter(function(p) { return p.contado === null; }), pct = total ? Math.round((total - sin.length) * 100 / total) : 0;
+  var conMov = sin.filter(function(p) { return p.vendido > 0 || p.comprado > 0; }).length;
+  box.style.display = '';
+  box.innerHTML = '<div class="stitle">Etapa de conteos iniciales</div>' +
+    '<div style="background:var(--line,#eee);border-radius:6px;height:10px;overflow:hidden;margin:6px 0">' +
+      '<div style="background:var(--green);height:100%;width:' + pct + '%"></div></div>' +
+    '<div class="mt"><b>' + (total - sin.length) + ' de ' + total + '</b> contados (' + pct + '%) · faltan <b>' + sin.length + '</b>' +
+      (conMov ? ', de esos ' + conMov + ' tienen ventas o compras: cuentalos primero' : '') + '.</div>' +
+    (soySocio() ? '<button class="nbtn nbtn-s" style="margin-top:10px" onclick="abrirCierre()">Cerrar etapa y pasar a modo normal</button>' : '');
+}
+function abrirCierre() {
+  var sin = STOCK.filter(function(p) { return p.contado === null; });
+  var mov = sin.filter(function(p) { return p.vendido > 0 || p.comprado > 0; })
+               .sort(function(a, b) { return (b.vendido + b.comprado) - (a.vendido + a.comprado); });
+  var h = '<div class="aviso">Al cerrar, los <b>' + sin.length + '</b> productos que nadie conto quedan en <b>0</b> desde este momento, ' +
+    'y "sin conteo" deja de existir. Desde ahi todo se mueve solo con compras, ventas, consumo y recuentos. No se puede deshacer desde la app.</div>';
+  if (mov.length) {
+    h += '<div class="stitle" style="margin-top:12px">Sin contar pero con movimiento (' + mov.length + ')</div>' +
+      '<div class="cominfo">Si alguno tiene piezas en el estante, al cerrar quedara en 0 y saldra agotado. Mejor contarlos antes.</div>' +
+      mov.slice(0, 12).map(function(p) {
+        return '<div class="mt" style="padding:4px 0;border-bottom:1px solid var(--line,#eee)">' + escHtml(p.codigo) + ' · ' + escHtml(p.producto) +
+          ' · vendidos ' + p.vendido + (p.comprado ? ' · comprados ' + p.comprado : '') + '</div>';
+      }).join('') + (mov.length > 12 ? '<div class="mt">... y ' + (mov.length - 12) + ' mas (filtro Sin contar)</div>' : '');
+  }
+  h += '<div class="field" style="margin-top:12px"><label>Escribe CERRAR para confirmar</label><input type="text" id="ciConf" autocomplete="off" autocapitalize="characters"></div>' +
+    '<button class="nbtn nbtn-p" id="ciBtn" onclick="confirmarCierre()">Cerrar la etapa</button>' +
+    '<button class="nbtn nbtn-s" onclick="cerrarCierre()">Todavia no</button>';
+  document.getElementById('ciBody').innerHTML = h;
+  document.getElementById('ovCierre').classList.add('open');
+}
+function cerrarCierre() { document.getElementById('ovCierre').classList.remove('open'); }
+function confirmarCierre() {
+  var v = document.getElementById('ciConf').value.trim().toUpperCase();
+  if (v !== 'CERRAR') { toast('Escribe CERRAR para confirmar', 'err'); return; }
+  var btn = document.getElementById('ciBtn'); btn.disabled = true; btn.textContent = 'Cerrando...';
+  fetch(SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
+    body:JSON.stringify({tipo:'cerrar_transicion', confirmar:'CERRAR', quien:miNombre()})})
+    .then(leerJSON)
+    .then(function(d) {
+      if (!d || !d.ok) throw new Error(d && d.error ? d.error : 'no se cerro');
+      cerrarCierre();
+      toast(d.repetida ? 'Ya estaba en modo normal' : 'Listo: ' + d.productos + ' productos quedaron en 0. Inventario en modo normal.', 'ok');
+      filtro = 'sin'; cargar();
+    })
+    .catch(function(e) { btn.disabled = false; btn.textContent = 'Cerrar la etapa'; if (e && e.message === 'SESION') return; toast('No se cerro: ' + e.message, 'err'); });
 }
 
 function abrir(codigo) {
@@ -672,7 +759,7 @@ function pintarFicha() {
   h += '<div class="fstk">' +
        (tieneStock
          ? '<div class="big' + (p.stock <= 0 ? ' bajo' : '') + '">' + p.stock + '<small>en stock</small></div>' +
-           '<div class="expl">contado <b>' + p.contado + '</b> el ' + fechaES(p.fechaConteo) +
+           '<div class="expl">' + (p.origen === 'ALTA' ? 'nacio en <b>0</b> al crearse (modo normal)' : 'contado <b>' + p.contado + '</b> el ' + fechaES(p.fechaConteo)) +
            '<br>recibidas <b>+' + p.comprado + '</b> · vendidas <b>-' + p.vendido + '</b>' +
            (p.consumido ? ' · uso interno <b>-' + p.consumido + '</b>' : '') + ' desde entonces</div>'
          : '<div class="big sin">?<small>sin conteo</small></div>' +
