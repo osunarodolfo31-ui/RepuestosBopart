@@ -1,7 +1,12 @@
 <!DOCTYPE html>
 <!--
   Repuesto BoParts — boparts_ventas.html
-  VERSION: v15.14 (2026-11-17) | build 2026-11-30.1 | requiere Apps Script v28.26
+  VERSION: v15.15 (2026-12-05) | build 2026-12-05.1 | requiere Apps Script v28.26
+  v15.15: ALIADO AUTOMATICO POR CLIENTE. Si el cliente de la venta es el negocio de un aliado (CLIENTES: NEGOCIO del
+  aliado = nombre del cliente, p. ej. TALLER DIESEL -> Luis Zambrano), el aliado se marca solo y se avisa. Se puede
+  quitar a mano si esa compra no le toca. Antes dependia de acordarse: entre sep y dic quedaron 40 ventas de Taller
+  Diesel sin comision.
+  VERSION anterior: v15.14 (2026-11-17) | build 2026-11-30.1 | requiere Apps Script v28.26
   v15.14: bajo un pago con Bancrecer salen los pagos que el banco ya confirmo por correo (PAGOS_BANCO) y nadie ha
   usado. Se toca el del cliente: llena el monto y la venta queda amarrada a esa referencia. Avisa si hoy llegaron
   pagos a la cuenta personal en vez de a BOSC.
@@ -281,7 +286,7 @@ select option{background:#1E1E1E;color:var(--ink)}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
-<script src="boparts_pdf.js?v=2026-11-30.1"></script>
+<script src="boparts_pdf.js?v=2026-12-05.1"></script>
 </head>
 <body>
 
@@ -613,8 +618,8 @@ select option{background:#1E1E1E;color:var(--ink)}
   </div>
 </div>
 
-<script src="boparts_sesion.js?v=2026-11-30.1"></script>
-<script src="boparts_clientes.js?v=2026-11-30.1"></script>
+<script src="boparts_sesion.js?v=2026-12-05.1"></script>
+<script src="boparts_clientes.js?v=2026-12-05.1"></script>
 <script>
 
 
@@ -630,7 +635,7 @@ function sellarVersion(d) {
   if (t) t.textContent = 'app ' + APP_VERSION + ' \u00b7 script ' + VER_SCRIPT;
   return d;
 }
-var APP_VERSION = 'v15.14';
+var APP_VERSION = 'v15.15';
 var TASA        = parseFloat(localStorage.getItem('motoauto_tasa') || '0');
 var TASA_ORIGEN = TASA ? 'guardada' : 'ninguna';
 
@@ -693,6 +698,7 @@ function cargarMetodosYAliados() {
       ALIADOS = d.aliados || [];
       renderPagos();
       renderAliadoCards();
+      autoAliado(clienteVenta || cliSel);     // v15.15: si el cliente ya estaba elegido antes de que llegaran
     })
     .catch(function() {});
 }
@@ -1368,6 +1374,7 @@ function pintarClienteVenta() {
       : '<button class="addpbtn" style="margin-top:6px" onclick="editarDireccionVenta()">+ Agregar direccion (hace falta para facturar)</button>'));
   el.style.display = 'block';
   document.getElementById('cliVtaWrap').style.display = 'none';
+  autoAliado(clienteVenta);   // v15.15
   cargarSaldoCliente();
   renderPagos();
 }
@@ -1568,6 +1575,7 @@ function buscarCredito(pagoId) {
 }
 function selCredito(pagoId, i) {
   cliSel = credRes[i];
+  autoAliado(cliSel);   // v15.15
   renderCredito(pagoId, true);
 }
 function limpiarCredito(pagoId) {
@@ -1692,8 +1700,12 @@ function toggleAliado() {
   aliadoOn = !aliadoOn;
   document.getElementById('aliadoTog').classList.toggle('on', aliadoOn);
   document.getElementById('aliadoSel').classList.toggle('open', aliadoOn);
-  if (aliadoOn) renderAliadoCards();
-  else { aliadoSel = null; document.getElementById('comPrev').classList.remove('open'); }
+  if (aliadoOn) { renderAliadoCards(); aliadoQuitado = ''; }
+  else {
+    var cAct = clienteVenta || cliSel;
+    if (aliadoSel && cAct && aliadoDeCliente(cAct) && aliadoDeCliente(cAct).id === aliadoSel.id) aliadoQuitado = normAli(cAct.nombre);
+    aliadoSel = null; document.getElementById('comPrev').classList.remove('open');
+  }
   updateTotals();
 }
 
@@ -1709,6 +1721,33 @@ function renderAliadoCards() {
     '</div>';
   }
   document.getElementById('aliadoCards').innerHTML = h;
+}
+
+// v15.15 — el aliado cuyo NEGOCIO es este cliente (TALLER DIESEL -> Luis). Igual, o el cliente empieza con el
+// negocio ("Taller Diesel Luis"). Negocios de menos de 6 letras solo por igualdad, para no pegar a quien no es.
+var aliadoQuitado = '';   // cliente al que el vendedor le quito el aliado a mano: no se le vuelve a poner
+function normAli(t) { return String(t || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim(); }
+function aliadoDeCliente(c) {
+  if (!c || !c.nombre) return null;
+  var n = normAli(c.nombre);
+  for (var i = 0; i < ALIADOS.length; i++) {
+    var neg = normAli(ALIADOS[i].negocio);
+    if (!neg) continue;
+    if (n === neg || (neg.length >= 6 && n.indexOf(neg + ' ') === 0)) return ALIADOS[i];
+  }
+  return null;
+}
+function autoAliado(c) {
+  var a = aliadoDeCliente(c);
+  if (!a || !c) return;
+  if (aliadoQuitado && aliadoQuitado === normAli(c.nombre)) return;
+  if (aliadoSel && aliadoSel.id === a.id) return;
+  if (aliadoSel && aliadoSel.id !== a.id) return;   // el vendedor eligio otro aliado: se respeta
+  aliadoOn = true; aliadoSel = a;
+  document.getElementById('aliadoTog').classList.add('on');
+  document.getElementById('aliadoSel').classList.add('open');
+  renderAliadoCards(); updateComPrev(); updateTotals();
+  toast('Aliado ' + a.nombre + ' marcado (cliente ' + c.nombre + '). Quitalo si esta compra no es suya.', 'ok');
 }
 
 function selAliado(id) {
@@ -2051,7 +2090,7 @@ function nuevaVenta() {
 
 function resetAll() {
   cart = []; pagos = []; pid = 0; REPORTE = null;
-  aliadoOn = false; aliadoSel = null; cliSel = null; lastCredito = null;
+  aliadoOn = false; aliadoSel = null; cliSel = null; lastCredito = null; aliadoQuitado = '';
   olvidarIdVenta(); FACT = null; try { document.getElementById('btnFactura').textContent = 'Generar FACTURA digital'; } catch (eF) {}
   clienteVenta = null; saldoCliente = 0; saldoConocido = false; pintarClienteVenta();
   limpiarCobrado();
@@ -2125,6 +2164,7 @@ function selCliente(idx) {
 var cliMostrado = null;   // el cliente que se ve en la tarjeta de la nota (respaldo de cliSel)
 function mostrarCliSelected(c) {
   cliMostrado = c;
+  autoAliado(c);   // v15.15
   var el = document.getElementById('cliSelected');
   el.innerHTML = '<div class="cli-result">' +
     '<div><div class="cli-info">' + escHtml(c.nombre) + '</div>' +

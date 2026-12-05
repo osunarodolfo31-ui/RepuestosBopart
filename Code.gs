@@ -1,6 +1,11 @@
 /**
  * Repuesto BoParts — Code.gs
- * VERSION: v28.34 (2026-11-26) | modo de inventario: transicion y normal
+ * VERSION: v28.35 (2026-12-02) | arreglo: Liquidar Cashea no cargaba
+ *
+ * v28.35 — action=cashea_pendientes usaba una variable ss que en el ruteo GET no existe ("Cannot read properties of
+ *   undefined (reading 'getSheetByName')"). Ahora abre la hoja directamente. Sin otros cambios.
+ *
+ * VERSION anterior: v28.34 (2026-11-26) | modo de inventario: transicion y normal
  *
  * v28.34 — MODO DE INVENTARIO (CONFIG B22/B23). TRANSICION: etapa de conteos iniciales, como hasta ahora. NORMAL:
  *   no existe "sin conteo"; un producto sin conteo nacio despues del cierre y su stock arranca en 0 (suma compras,
@@ -935,7 +940,7 @@ function claveDePost_(data) {
 // OJO: esta constante es lo que ven las apps en el menu. Se habia quedado en v21.4 mientras el
 // encabezado ya decia v24, asi que el sello de version — que existe justamente para saber si lo
 // desplegado es lo que crees — estaba mintiendo. Cada version nueva se cambia AQUI tambien.
-var VERSION_SCRIPT = 'v28.34';
+var VERSION_SCRIPT = 'v28.35';
 
 function json_(obj) {
   // La version viaja en cada respuesta: es la forma rapida de saber si lo desplegado es lo que crees
@@ -1238,7 +1243,7 @@ function rutearGet_(e) {
   if (e.parameter.action === 'pagos_banco') {
     return json_(pagosBanco_(SpreadsheetApp.getActiveSpreadsheet(), e.parameter.todos === '1', usr && usr.rol === 'SOCIO'));
   }
-  if (e.parameter.action === 'cashea_pendientes') return json_(casheaPendientes_(ss, e.parameter.fecha));
+  if (e.parameter.action === 'cashea_pendientes') return json_(casheaPendientes_(SpreadsheetApp.getActiveSpreadsheet(), e.parameter.fecha));   // v28.35
   if (e.parameter.action === 'tasas_dia') {
     return json_(tasasDia_(SpreadsheetApp.getActiveSpreadsheet(), e.parameter.fecha || ''));
   }
