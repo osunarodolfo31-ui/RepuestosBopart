@@ -1,7 +1,13 @@
 <!DOCTYPE html>
 <!--
   Repuesto BoParts — boparts_compras.html
-  VERSION: v3.4 (2026-11-22) | build 2026-12-05.1 | requiere Apps Script v28.31
+  VERSION: v3.5 (2026-12-06) | build 2026-12-06.1 | requiere Apps Script v28.36
+  v3.5: IMPORTAR LA NOTA DEL PROVEEDOR (PDF o Excel). Boton "Importar nota del proveedor": lee el documento en el
+  telefono, saca cantidad, codigo/descripcion y costo de cada linea (solo acepta las que cuadran cantidad x precio =
+  total), y las cruza con nuestra lista: lo aprendido de ese proveedor, el codigo exacto o el nombre mas parecido.
+  Lo que no reconoce se elige una vez (o se crea como nuevo) y queda aprendido en PROV_CODIGOS. Toma el numero de la
+  nota. El costo de la nota llega al costeo ya puesto y el precio se recalcula con el margen del producto.
+  VERSION anterior: v3.4 (2026-11-22) | build 2026-12-05.1 | requiere Apps Script v28.31
   v3.4: RECEPCION (pedido de Reinaldo). El producto que se agrega queda de PRIMERO y los demas bajan; si ya estaba,
   suma 1 y sube. Cada linea lleva su numero (#1, #2...) del orden de carga. A la hoja y al costeo van en el orden de
   la factura. VARIAS FOTOS de la factura: se eligen varias a la vez o una por una, con miniatura y boton para quitar.
@@ -296,6 +302,8 @@ select option{background:#1E1E1E;color:var(--ink)}
       <button class="nbtn nbtn-p" onclick="agregarNuevo()">Agregar a la recepcion</button>
       <button class="nbtn nbtn-s" onclick="document.getElementById('formNuevo').style.display='none'">Cancelar</button>
     </div>
+    <button class="nbtn nbtn-p" style="margin-top:0;margin-bottom:8px" onclick="abrirImport()">Importar nota del proveedor (PDF o Excel)</button>
+    <input type="file" id="impFile" accept=".pdf,.xlsx,.xls,.csv,application/pdf" style="display:none" onchange="leerNota(this)">
     <button class="nbtn nbtn-s" style="margin-top:0" onclick="var b=document.getElementById('bulkBox');b.style.display=b.style.display==='none'?'block':'none'">Pegar lista (recepciones grandes)</button>
     <div id="bulkBox" style="display:none">
       <div class="cominfo" style="margin:8px 0">Una linea por producto: <b>codigo</b> y <b>cantidad</b>, separados por espacio, coma, punto y coma o tabulador. Ej:<br>ZO-4T 12<br>ACT-2050M-00, 6<br>Se puede pegar directo desde Excel (columnas codigo y cantidad).</div>
@@ -317,6 +325,14 @@ select option{background:#1E1E1E;color:var(--ink)}
 </div>
 
 <button class="subbtn" id="btnGuardar" onclick="guardarCompra()">Registrar Recepcion</button>
+
+<div class="overlay" id="ovImp" onclick="if(event.target===this)cerrarImport()">
+  <div class="sheet">
+    <div class="sheet-title">Nota del proveedor</div>
+    <div class="sheet-sub">Revisa que cada linea apunte a nuestro producto. Lo que elijas se recuerda para la proxima.</div>
+    <div id="impBody"></div>
+  </div>
+</div>
 
 <div class="success" id="success">
   <div class="sicon">📦</div>
@@ -401,7 +417,7 @@ select option{background:#1E1E1E;color:var(--ink)}
   </div>
 </div>
 
-<script src="boparts_sesion.js?v=2026-12-05.1"></script>
+<script src="boparts_sesion.js?v=2026-12-06.1"></script>
 <script>
 
 
@@ -416,7 +432,7 @@ function sellarVersion(d) {
 }
 function txt_(v) { return v == null ? '' : String(v); }
 var CLOUD = 'c7jufi9v', PRESET = 'boparts_productos';
-var APP_VERSION = 'v3.4';
+var APP_VERSION = 'v3.5';
 
 var PRODUCTS = [], PROVEEDORES = [], lineas = [], provSel = null, fotoUrl = '', FOTOS = [], NUM_LINEA = 0;
 var idCompraActual = '';   // se mantiene entre reintentos de la MISMA recepcion
@@ -605,6 +621,267 @@ function agregarNuevo() {
   if (PRODUCTS.some(function(p) { return p.codigo && p.codigo.toUpperCase() === n.codigo; })) { toast('Ese codigo ya existe en la lista. Buscalo en vez de crearlo.', 'err'); return; }
   n.n = ++NUM_LINEA; lineas.unshift(n); document.getElementById('formNuevo').style.display = 'none'; prodSearch.value = ''; renderLineas();
 }
+// ============================================================
+// v3.5 — IMPORTAR LA NOTA DEL PROVEEDOR (PDF o Excel). Se lee el documento en el telefono, se sacan las lineas
+// (cantidad, codigo/descripcion del proveedor, costo unitario) y cada una se cruza con nuestra lista: primero lo
+// aprendido de ese proveedor (PROV_CODIGOS), luego el codigo exacto y por ultimo el nombre mas parecido. Lo que no
+// se reconoce se elige una vez y queda aprendido. El costo de la nota va al costeo como sugerencia.
+// ============================================================
+var IMP = {lineas:[], mapa:{}, prov:'', moneda:'USD'};
+var LIB_PDF = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+var LIB_PDF_W = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+var LIB_XLSX = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+function cargarLib(url) {
+  return new Promise(function(ok, mal) {
+    if (document.querySelector('script[data-lib="' + url + '"]')) return ok();
+    var s = document.createElement('script'); s.src = url; s.setAttribute('data-lib', url);
+    s.onload = function() { ok(); }; s.onerror = function() { mal(new Error('No se pudo cargar el lector (sin internet?)')); };
+    document.head.appendChild(s);
+  });
+}
+function numNota(t) {
+  t = String(t == null ? '' : t).replace(/[^\d.,\-]/g, '');
+  if (!t) return NaN;
+  var c = t.lastIndexOf(','), p = t.lastIndexOf('.');
+  if (c > -1 && p > -1) t = c > p ? t.replace(/\./g, '').replace(',', '.') : t.replace(/,/g, '');
+  else if (c > -1) t = t.replace(/\./g, '').replace(',', '.');
+  else if ((t.match(/\./g) || []).length > 1) t = t.replace(/\./g, '');
+  return parseFloat(t);
+}
+function claveProvJS(t) { return String(t || '').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Z0-9]+/g, ' ').trim(); }
+function cuadra(cant, pu, tot) { return cant > 0 && pu > 0 && tot > 0 && Math.abs(cant * pu - tot) <= Math.max(0.02, tot * 0.012); }
+
+// Texto del PDF por renglones: los pedazos con la misma altura se juntan, con doble espacio donde hay hueco.
+function textoPdf(buf) {
+  return cargarLib(LIB_PDF).then(function() {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = LIB_PDF_W;
+    return pdfjsLib.getDocument({data:buf}).promise;
+  }).then(function(pdf) {
+    var ps = [];
+    for (var i = 1; i <= pdf.numPages; i++) ps.push(pdf.getPage(i).then(function(pg) { return pg.getTextContent(); }));
+    return Promise.all(ps);
+  }).then(function(conts) {
+    var renglones = [];
+    conts.forEach(function(ct) {
+      var filas = [];
+      ct.items.forEach(function(it) {
+        if (!String(it.str).trim()) return;
+        var y = it.transform[5], x = it.transform[4], f = null;
+        for (var k = 0; k < filas.length; k++) if (Math.abs(filas[k].y - y) < 2.5) { f = filas[k]; break; }
+        if (!f) { f = {y:y, it:[]}; filas.push(f); }
+        f.it.push({x:x, w:it.width || 0, s:it.str});
+      });
+      filas.sort(function(a, b) { return b.y - a.y; });
+      filas.forEach(function(f) {
+        f.it.sort(function(a, b) { return a.x - b.x; });
+        var t = '', fin = null;
+        f.it.forEach(function(p) { t += (fin === null ? '' : (p.x - fin > 6 ? '   ' : (p.x - fin > 1.5 ? ' ' : ''))) + p.s; fin = p.x + p.w; });
+        renglones.push(t);
+      });
+    });
+    return renglones;
+  });
+}
+// Lineas de producto en texto: se prueban las formas comunes y solo se acepta la que cuadra cant x precio = total.
+function lineasDeTexto(rs) {
+  var N = '(\\d{1,3}(?:[.,]\\d{3})*(?:[.,]\\d{1,4})|\\d+(?:[.,]\\d{1,4})?)';
+  var pats = [
+    {re:new RegExp('^\\s*' + N + '\\s+(.+?)\\s+' + N + '\\s+' + N + '\\s*$'), m:function(a) { return {cant:a[1], desc:a[2], pu:a[3], tot:a[4]}; }},                       // CANT DESC PU TOTAL (BENF)
+    {re:new RegExp('^\\s*([A-Z0-9][A-Z0-9\\-\\/.]{1,24})\\s{2,}(.+?)\\s{2,}' + N + '\\s+' + N + '\\s+' + N + '\\s*$', 'i'), m:function(a) { return {cod:a[1], desc:a[2], cant:a[3], pu:a[4], tot:a[5]}; }},   // COD DESC CANT PU TOTAL
+    {re:new RegExp('^\\s*' + N + '\\s+([A-Z0-9][A-Z0-9\\-\\/.]{1,24})\\s{2,}(.+?)\\s+' + N + '\\s+' + N + '\\s*$', 'i'), m:function(a) { return {cant:a[1], cod:a[2], desc:a[3], pu:a[4], tot:a[5]}; }},   // CANT COD DESC PU TOTAL
+    {re:new RegExp('^\\s*([A-Z0-9][A-Z0-9\\-\\/.]{1,24})\\s{2,}(.+?)\\s+' + N + '\\s+' + N + '\\s+[A-Z]?\\s*' + N + '%?\\s+' + N + '\\s*$', 'i'), m:function(a) { return {cod:a[1], desc:a[2], cant:a[3], pu:a[4], tot:a[6]}; }}  // COD DESC CANT PU IMP% TOTAL
+  ];
+  var out = [];
+  rs.forEach(function(r) {
+    for (var k = 0; k < pats.length; k++) {
+      var a = pats[k].re.exec(r); if (!a) continue;
+      var o = pats[k].m(a), cant = numNota(o.cant), pu = numNota(o.pu), tot = numNota(o.tot);
+      if (!cuadra(cant, pu, tot)) continue;
+      out.push({cant:cant, cod:String(o.cod || '').trim(), desc:String(o.desc || '').replace(/\s+/g, ' ').trim(), pu:pu, tot:tot});
+      return;
+    }
+  });
+  return out;
+}
+function cabeceraDeTexto(rs) {
+  var t = rs.join('\n'), m;
+  var fac = (m = /Nro\.?\s*E\s*:?\s*(\d+)/i.exec(t)) || (m = /(?:FACTURA|NOTA(?:\s+DE\s+ENTREGA)?|DOCUMENTO|PEDIDO)\s*(?:N[°ºo.]*|NRO\.?|#)\s*:?\s*([A-Z0-9\-]+)/i.exec(t)) || (m = /N[°º]\s*(?:de\s+)?(?:control|documento)?\s*:?\s*(\d{3,})/i.exec(t));
+  return {factura:fac ? fac[1] : '', bs:/\bBS\.?\s*\d/i.test(t)};
+}
+// Excel: se busca la fila de titulos (cantidad / descripcion / precio) y se leen las columnas.
+function lineasDeExcel(buf) {
+  return cargarLib(LIB_XLSX).then(function() {
+    var wb = XLSX.read(buf, {type:'array'}), out = [], fac = '';
+    wb.SheetNames.forEach(function(nm) {
+      var rows = XLSX.utils.sheet_to_json(wb.Sheets[nm], {header:1, raw:true, defval:''});
+      var hi = -1, col = {};
+      for (var i = 0; i < Math.min(rows.length, 40) && hi < 0; i++) {
+        var c = {};
+        rows[i].forEach(function(v, j) {
+          var t = claveProvJS(v);
+          if (/^(CANT|CANTIDAD|CANTID|QTY|UNID|UNIDADES)\b/.test(t) && c.cant === undefined) c.cant = j;
+          else if (/(DESCRIP|PRODUCTO|ARTICULO|NOMBRE)/.test(t) && c.desc === undefined) c.desc = j;
+          else if (/^(COD|CODIGO|REF|REFERENCIA|ITEM|SKU)\b/.test(t) && c.cod === undefined) c.cod = j;
+          else if (/(P UNIT|PRECIO UNIT|PRECIO|P\.? UNIT|COSTO|UNITARIO)/.test(t) && c.pu === undefined) c.pu = j;
+          else if (/^(TOTAL|MONTO|IMPORTE|SUBTOTAL)\b/.test(t) && c.tot === undefined) c.tot = j;
+        });
+        if (c.cant !== undefined && (c.desc !== undefined || c.cod !== undefined)) { hi = i; col = c; }
+      }
+      for (var q = 0; q < Math.min(rows.length, 20) && !fac; q++) rows[q].forEach(function(v) {
+        var mm = /(?:FACTURA|NOTA(?:\s+DE\s+ENTREGA)?|DOCUMENTO|PEDIDO|NRO\.?\s*E)\s*(?:N[°ºo.]*|NRO\.?|#)?\s*:?\s*(\d{3,})/i.exec(String(v));
+        if (mm && !fac) fac = mm[1];
+      });
+      if (hi < 0) return;
+      for (var r = hi + 1; r < rows.length; r++) {
+        var row = rows[r], cant = numNota(row[col.cant]);
+        var desc = col.desc !== undefined ? String(row[col.desc] || '').trim() : '';
+        var cod = col.cod !== undefined ? String(row[col.cod] || '').trim() : '';
+        if (!(cant > 0) || (!desc && !cod)) continue;
+        var pu = col.pu !== undefined ? (typeof row[col.pu] === 'number' ? row[col.pu] : numNota(row[col.pu])) : NaN;
+        var tot = col.tot !== undefined ? (typeof row[col.tot] === 'number' ? row[col.tot] : numNota(row[col.tot])) : NaN;
+        if (!(pu > 0) && tot > 0) pu = tot / cant;
+        out.push({cant:cant, cod:cod, desc:desc, pu:pu > 0 ? pu : 0, tot:tot > 0 ? tot : 0});
+      }
+    });
+    return {lineas:out, factura:fac};
+  });
+}
+// Parecido por palabras, pesando cada palabra por lo rara que es en nuestra lista (JORSE, A150, 6301 pesan mucho;
+// BENF o DE casi nada). Asi "POSAPIE JORSE" no cae en "POSAPIE A150" aunque compartan 4 de 5 palabras.
+var SINON = {ESPEJO:'RETROVISOR', ESPEJOS:'RETROVISOR', RETROVISORES:'RETROVISOR', CLUCHT:'CLUTCH', CLOUTCH:'CLUTCH', ESCOOTER:'SCOOTER',
+  EKEXPRESS:'EKXPRESS', JORSE:'HORSE', BOMBILLOS:'BOMBILLO', LUCES:'LUZ', FILTROS:'FILTRO'};
+var STOP = {DE:1, DEL:1, LA:1, EL:1, LOS:1, LAS:1, PARA:1, CON:1, Y:1, P:1};
+function tokensN(t) {
+  return String(t || '').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/([A-Z0-9])[\-\/]+(?=[A-Z0-9])/g, '$1').replace(/[^A-Z0-9]+/g, ' ').trim().split(' ')
+    .map(function(w) { return SINON[w] || w; }).filter(function(w) { return w && !STOP[w]; });
+}
+var IDF = null;
+function prepararIdf() {
+  var df = {}, n = PRODUCTS.length || 1;
+  PRODUCTS.forEach(function(p) { p._tk = tokensN(p.producto); var v = {}; p._tk.forEach(function(w) { if (!v[w]) { v[w] = 1; df[w] = (df[w] || 0) + 1; } }); });
+  IDF = function(w) { return Math.log((n + 1) / ((df[w] || 0) + 1)) + 0.3; };
+}
+function parecido(A, B) {
+  if (!A.length || !B.length) return 0;
+  var sb = {}, sa = {}, com = 0, ta = 0, tb = 0;
+  B.forEach(function(w) { sb[w] = 1; }); A.forEach(function(w) { sa[w] = 1; });
+  Object.keys(sa).forEach(function(w) { var i = IDF(w); ta += i; if (sb[w]) com += i; });
+  Object.keys(sb).forEach(function(w) { tb += IDF(w); });
+  return 2 * com / (ta + tb);
+}
+function emparejar(l) {
+  if (!IDF) prepararIdf();
+  var porCod = {}; PRODUCTS.forEach(function(p) { if (p.codigo) porCod[claveProvJS(p.codigo)] = p; });
+  l.clave = claveProvJS(l.cod || l.desc);
+  var c = IMP.mapa[l.clave];
+  if (c && porCod[claveProvJS(c)]) { l.prod = porCod[claveProvJS(c)]; l.como = 'aprendido'; return; }
+  if (l.cod && porCod[claveProvJS(l.cod)]) { l.prod = porCod[claveProvJS(l.cod)]; l.como = 'codigo'; return; }
+  var A = tokensN(l.desc), best = null, bs = 0, s2 = 0;
+  PRODUCTS.forEach(function(p) { var s = parecido(A, p._tk); if (s > bs) { s2 = bs; bs = s; best = p; } else if (s > s2) s2 = s; });
+  l.score = bs;
+  // Seguro: muy parecido y sin otro candidato cerca. Dudoso: se propone pero queda sin marcar para que lo mires.
+  if (best && bs >= 0.82 && bs - s2 >= 0.06) { l.prod = best; l.como = 'parecido'; return; }
+  if (best && bs >= 0.5) { l.prod = best; l.como = 'dudoso'; return; }
+  l.prod = null; l.como = 'nada';
+}
+function abrirImport() {
+  if (!provSel) { toast('Primero elige el proveedor: el sistema recuerda los codigos de cada uno', 'err'); return; }
+  document.getElementById('impFile').value = '';
+  document.getElementById('impFile').click();
+}
+function leerNota(input) {
+  var f = input.files && input.files[0]; if (!f) return;
+  IMP = {lineas:[], mapa:{}, prov:provSel.nombre, moneda:'USD', factura:''};
+  document.getElementById('impBody').innerHTML = '<div class="cominfo">Leyendo ' + escHtml(f.name) + '...</div>';
+  document.getElementById('ovImp').classList.add('open');
+  var esPdf = /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
+  var mapaP = fetch(SCRIPT_URL + '?action=prov_mapa&proveedor=' + encodeURIComponent(provSel.nombre) + '&t=' + Date.now())
+    .then(leerJSON).then(function(d) { IMP.mapa = (d && d.mapa) || {}; }).catch(function() { IMP.mapa = {}; });
+  f.arrayBuffer().then(function(buf) {
+    var lect = esPdf
+      ? textoPdf(buf).then(function(rs) { var cab = cabeceraDeTexto(rs); IMP.factura = cab.factura; if (cab.bs) IMP.moneda = 'BS'; return lineasDeTexto(rs); })
+      : lineasDeExcel(buf).then(function(r) { IMP.factura = r.factura; return r.lineas; });
+    return Promise.all([lect, mapaP]);
+  }).then(function(res) {
+    IMP.lineas = res[0];
+    if (!IMP.lineas.length) throw new Error('no encontre lineas de productos en el documento. Mandame una muestra de este proveedor para ensenarle el formato.');
+    IDF = null; IMP.lineas.forEach(function(l) { emparejar(l); l.usar = l.como !== 'nada' && l.como !== 'dudoso'; });
+    pintarImport();
+  }).catch(function(e) {
+    document.getElementById('impBody').innerHTML = '<div class="aviso">No se pudo leer: ' + escHtml(e && e.message ? e.message : String(e)) + '</div>' +
+      '<button class="nbtn nbtn-s" onclick="cerrarImport()">Cerrar</button>';
+  });
+}
+function opcionesProd() {
+  return PRODUCTS.map(function(p) { return '<option value="' + escHtml(p.codigo + ' — ' + p.producto) + '">'; }).join('');
+}
+function pintarImport() {
+  var L = IMP.lineas, nA = 0, nP = 0, nN = 0;
+  L.forEach(function(l) { if (l.como === 'nada') nN++; else if (l.como === 'dudoso') nP++; else nA++; });
+  var tot = L.reduce(function(a, l) { return a + (l.tot || l.cant * l.pu); }, 0);
+  var h = '<div class="cominfo"><b>' + L.length + ' lineas</b> · total nota ' + (IMP.moneda === 'BS' ? 'Bs ' : '$') + tot.toFixed(2) +
+    (IMP.factura ? ' · nota/factura <b>' + escHtml(IMP.factura) + '</b>' : '') + '<br>' +
+    '<span style="color:var(--green)">' + nA + ' reconocidas</span> · <span style="color:var(--brand)">' + nP + ' dudosas (sin marcar: revisalas)</span> · <span style="color:var(--red)">' + nN + ' sin coincidencia</span></div>' +
+    '<div class="field" style="margin-top:8px"><label>Los precios de la nota estan en</label><select id="impMon" onchange="IMP.moneda=this.value">' +
+    '<option value="USD"' + (IMP.moneda === 'USD' ? ' selected' : '') + '>Dolares (van al costeo como sugerencia)</option>' +
+    '<option value="BS"' + (IMP.moneda === 'BS' ? ' selected' : '') + '>Bolivares (no se pasan al costeo)</option></select></div>' +
+    '<datalist id="impProds">' + opcionesProd() + '</datalist>';
+  L.forEach(function(l, i) {
+    var col = l.como === 'nada' ? 'var(--red)' : (l.como === 'dudoso' ? 'var(--brand)' : 'var(--green)');
+    var tag = {aprendido:'reconocido', codigo:'mismo codigo', parecido:'parecido ' + Math.round((l.score || 0) * 100) + '%', dudoso:'dudoso ' + Math.round((l.score || 0) * 100) + '% — confirma o elige otro', nada:'sin coincidencia', manual:'elegido', nuevo:'producto nuevo'}[l.como] || l.como;
+    h += '<div class="linea" style="border-left:3px solid ' + col + '">' +
+      '<div class="ltop"><div class="lname" style="width:100%"><label style="display:flex;gap:10px;align-items:flex-start;text-align:left;margin:0;font-size:13px;color:var(--ink);text-transform:none;letter-spacing:0"><input type="checkbox" style="width:20px;height:20px;flex:0 0 20px;margin:2px 0 0" ' + (l.usar ? 'checked' : '') + ' onchange="IMP.lineas[' + i + '].usar=this.checked">' +
+      '<span><b>' + l.cant + ' ×</b> ' + escHtml(l.desc || l.cod) + (l.cod ? ' <span class="lmeta">[' + escHtml(l.cod) + ']</span>' : '') +
+      '<div class="lmeta">' + (l.pu ? 'costo ' + l.pu.toFixed(2) : '') + ' · <span style="color:' + col + '">' + tag + '</span></div></span></label></div></div>' +
+      '<div class="field" style="margin:6px 0 0"><input type="text" list="impProds" placeholder="Busca nuestro producto (codigo o nombre)" value="' +
+      (l.prod ? escHtml(l.prod.codigo + ' — ' + l.prod.producto) : (l.como === 'nuevo' ? 'NUEVO: ' + escHtml(l.nuevoCod) : '')) +
+      '" onchange="elegirImp(' + i + ', this.value)"></div>' +
+      (l.prod ? '' : '<button class="nbtn nbtn-s" style="margin-top:4px;padding:6px" onclick="nuevoImp(' + i + ')">Crear como producto nuevo</button>') +
+      '</div>';
+  });
+  h += '<button class="nbtn nbtn-p" onclick="aplicarImport()">Agregar a la recepcion</button>' +
+       '<button class="nbtn nbtn-s" onclick="cerrarImport()">Cancelar</button>';
+  document.getElementById('impBody').innerHTML = h;
+}
+function elegirImp(i, v) {
+  var l = IMP.lineas[i], cod = String(v || '').split(' — ')[0].trim().toUpperCase();
+  var p = PRODUCTS.filter(function(x) { return x.codigo.toUpperCase() === cod; })[0];
+  if (!p) { toast('Ese producto no esta en la lista. Elige uno de las opciones o crealo como nuevo.', 'err'); return; }
+  l.prod = p; l.como = 'manual'; l.usar = true; pintarImport();
+}
+function nuevoImp(i) {
+  var l = IMP.lineas[i];
+  var cod = prompt('Codigo para el producto nuevo "' + (l.desc || l.cod) + '"', l.cod || '');
+  if (cod === null) return;
+  cod = cod.trim().toUpperCase();
+  if (!cod) { toast('Hace falta un codigo', 'err'); return; }
+  if (PRODUCTS.some(function(p) { return p.codigo.toUpperCase() === cod; })) { toast('Ese codigo ya existe: eligelo en el buscador', 'err'); return; }
+  l.prod = null; l.como = 'nuevo'; l.nuevoCod = cod; l.usar = true; pintarImport();
+}
+function cerrarImport() { document.getElementById('ovImp').classList.remove('open'); }
+function aplicarImport() {
+  var usar = IMP.lineas.filter(function(l) { return l.usar && (l.prod || l.como === 'nuevo'); });
+  var sinP = IMP.lineas.filter(function(l) { return l.usar && !l.prod && l.como !== 'nuevo'; });
+  if (sinP.length) { toast(sinP.length + ' linea(s) marcadas no tienen producto: elige uno, crealo o desmarcalas', 'err'); return; }
+  var conCosto = document.getElementById('impMon').value === 'USD';
+  var bloque = [];
+  usar.forEach(function(l) {
+    var base = l.prod ? {codigo:l.prod.codigo, producto:l.prod.producto, marca:l.prod.marca, categoria:l.prod.categoria, nuevo:false}
+                      : {codigo:l.nuevoCod, producto:String(l.desc || l.cod).toUpperCase(), marca:'', categoria:'', nuevo:true};
+    var ex = lineas.concat(bloque).filter(function(x) { return x.codigo === base.codigo && x.nuevo === base.nuevo; })[0];
+    if (ex) { ex.cantidad += l.cant; return; }
+    base.cantidad = l.cant; base.costoNota = conCosto && l.pu > 0 ? l.pu : 0;
+    base.claveProv = l.clave; base.descProv = l.desc || l.cod;
+    bloque.push(base);
+  });
+  bloque.forEach(function(b) { b.n = ++NUM_LINEA; });
+  lineas = bloque.reverse().concat(lineas);
+  if (IMP.factura && !document.getElementById('inFactura').value.trim()) document.getElementById('inFactura').value = IMP.factura;
+  cerrarImport(); renderLineas();
+  toast(usar.length + ' lineas agregadas desde la nota', 'ok');
+}
+
 function procesarBulk() {
   var txt = document.getElementById('bulkTxt').value;
   var ls = txt.split(/\r?\n/), ok = 0, malas = [];
@@ -770,6 +1047,12 @@ function abrirCosteo(i) {
     var x = porCod[l.codigo];
     if (x) { l.costo = x.costo; l.precio = x.precio; l.precioManual = x.precioManual; l.precioEditado = x.precioEditado; l.tocado = x.tocado; return; }
     var r = referenciaLinea(l);
+    // v3.5 — costo que vino de la nota del proveedor: el precio se recalcula con el margen propio del producto
+    if (parseNumC(l.costo) > 0 && !parseNumC(l.precio)) {
+      l.deNota = true;
+      if (r.factor > 0) l.precio = Math.round(parseNumC(l.costo) * r.factor * 100) / 100;
+      else l.precio = Math.round(parseNumC(l.costo) * (1 + MARGEN / 100) * 100) / 100;
+    }
     if (!parseNumC(l.costo) && r.costo > 0) l.costo = r.costo;
     if (!parseNumC(l.precio) && r.precio > 0) { l.precio = r.precio; l.precioManual = true; }
     if (!l.costo) l.costo = 0;
@@ -1027,7 +1310,8 @@ function guardarCompra() {
     fotoUrl:fotoUrl, notas:document.getElementById('txtNotas').value.trim(),
     // v3.4 — en pantalla lo ultimo va arriba; a la hoja va en el orden en que se cargo (el de la factura), que es
     // el que se usa al costear con la factura en la mano.
-    lineas:lineas.slice().sort(function(a, b) { return (a.n || 0) - (b.n || 0); }).map(function(l) { return {codigo:l.codigo, producto:l.producto, marca:l.marca||'', categoria:l.categoria||'', cantidad:l.cantidad, nuevo:!!l.nuevo}; })
+    lineas:lineas.slice().sort(function(a, b) { return (a.n || 0) - (b.n || 0); }).map(function(l) { return {codigo:l.codigo, producto:l.producto, marca:l.marca||'', categoria:l.categoria||'', cantidad:l.cantidad, nuevo:!!l.nuevo,
+      costoNota:l.costoNota || 0, claveProv:l.claveProv || '', descProv:l.descProv || ''}; })
   };
   var btn = document.getElementById('btnGuardar'); btn.disabled = true; btn.textContent = 'Guardando...';
   postScript(payload).then(function(d) {

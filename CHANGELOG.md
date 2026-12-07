@@ -1,5 +1,15 @@
 # CHANGELOG — Repuesto BoParts
 
+## Apps Script v28.36 + Compras v3.5 — build 2026-12-06.1
+
+- VELOCIDAD: stock, productos, metodos, equivalencias y clientes salen de la cache del script (5-15 min) y se
+  recalculan solo tras un POST, una edicion a mano o al vencer. Respuesta con deCache:true.
+- CLIENTES: guardar un cliente existente ya no lo duplica al final de la hoja (causa de TALLER DIESEL repetido).
+- COMPRAS: boton "Importar nota del proveedor (PDF o Excel)". Lee la nota en el telefono, cruza cada linea con la
+  lista (aprendido > codigo exacto > nombre parecido, ponderado por palabras raras), las dudosas quedan sin marcar.
+  Lo elegido se guarda en la hoja PROV_CODIGOS (se crea sola). El costo de la nota llega al costeo como sugerencia.
+  Probado con la nota BENF 60141: 49 de 49 lineas al producto correcto (3 marcadas como dudosas para confirmar).
+
 ## Apps Script v28.33 — la recepcion arranca el stock
 
 - Producto sin conteo que llega en una compra: conteo 0 un minuto antes de la recepcion + lo recibido (CONTEOS tipo

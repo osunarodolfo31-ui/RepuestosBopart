@@ -1,6 +1,18 @@
 /**
  * Repuesto BoParts — Code.gs
- * VERSION: v28.35 (2026-12-02) | arreglo: Liquidar Cashea no cargaba
+ * VERSION: v28.36 (2026-12-06) | velocidad: cache de lecturas + arreglo de clientes duplicados
+ *
+ * v28.36 — (1) CACHE: action=stock (completo), productos, metodos, equivalencias y clientes se sirven desde CacheService
+ *   (comprimido, en trozos de 90 KB) y solo se recalculan si hubo un POST, una edicion a mano (onEdit) o vencio
+ *   (stock/productos/clientes 5 min, metodos 10, equivalencias 15). Medido del 23/11 al 06/12 en TIEMPOS: stock tardaba
+ *   5,5 s en el servidor (y subiendo), metodos 3,4 s, productos 1,7 s. La respuesta trae deCache:true cuando salio de
+ *   la cache. (2) ARREGLO: guardar un cliente que YA existia lo actualizaba y ademas lo agregaba otra vez al final
+ *   (el appendRow colgaba del if de cambio de cedula). Asi salieron TALLER DIESEL, Jorge Coti y Juan Carlos Batista
+ *   repetidos. (3) IMPORTAR NOTA DEL PROVEEDOR: action=prov_mapa&proveedor= devuelve lo aprendido (hoja PROV_CODIGOS:
+ *   codigo o descripcion del proveedor -> nuestro codigo). La compra acepta en cada linea costoNota (va a COSTO_UNIT
+ *   como sugerencia del costeo), claveProv y descProv (se aprenden para la proxima nota).
+ *
+ * VERSION anterior: v28.35 (2026-12-02) | arreglo: Liquidar Cashea no cargaba
  *
  * v28.35 — action=cashea_pendientes usaba una variable ss que en el ruteo GET no existe ("Cannot read properties of
  *   undefined (reading 'getSheetByName')"). Ahora abre la hoja directamente. Sin otros cambios.
@@ -692,7 +704,7 @@ var PERMISOS_GET = {
   config:'VENDEDOR', nextNota:'VENDEDOR', nextCot:'VENDEDOR', nextFactura:'VENDEDOR', nota:'VENDEDOR',
   apartados:'VENDEDOR', proveedores:'VENDEDOR', stock:'VENDEDOR', conteos:'VENDEDOR', clientes:'VENDEDOR',
   cxc:'VENDEDOR', cxc_diferencial:'SOCIO', redondeos:'SOCIO', tasas_dia:'SOCIO', cashea_pendientes:'SOCIO', pagos_banco:'VENDEDOR', productos:'VENDEDOR', catalogo:'VENDEDOR', metodos:'VENDEDOR', equivalencias:'VENDEDOR', cuentas:'VENDEDOR',
-  tareas:'VENDEDOR',
+  tareas:'VENDEDOR', prov_mapa:'VENDEDOR',
   producto:'SOCIO',
   ventas:'SOCIO', socios:'SOCIO', cxp:'SOCIO', cliente_stats:'SOCIO', compras:'SOCIO', diag:'SOCIO',
   liquidacion:'SOCIO', rendimiento:'SOCIO', dinero:'SOCIO', gastos:'SOCIO', demanda_listas:'VENDEDOR', demanda_analisis:'VENDEDOR',
@@ -940,7 +952,42 @@ function claveDePost_(data) {
 // OJO: esta constante es lo que ven las apps en el menu. Se habia quedado en v21.4 mientras el
 // encabezado ya decia v24, asi que el sello de version — que existe justamente para saber si lo
 // desplegado es lo que crees — estaba mintiendo. Cada version nueva se cambia AQUI tambien.
-var VERSION_SCRIPT = 'v28.35';
+var VERSION_SCRIPT = 'v28.36';
+
+
+// v28.36 — CACHE DE LECTURAS. Las lecturas pesadas (stock, productos, metodos, equivalencias, clientes) se guardan
+// comprimidas en CacheService. Cualquier POST (venta, compra, conteo, gasto...) y cualquier edicion a mano en la hoja
+// (onEdit) cambian la "generacion" y todo se vuelve a calcular. Lo escrito por otras vias (API) lo cubre el vencimiento.
+function cacheGen_() {
+  var c = CacheService.getScriptCache(), g = c.get('cgen');
+  if (!g) { g = String(Date.now()); c.put('cgen', g, 21600); }
+  return g;
+}
+function invalidarCache_() { try { CacheService.getScriptCache().put('cgen', String(Date.now()), 21600); } catch (e) {} }
+function onEdit(e) { invalidarCache_(); }
+function cacheLeer_(clave) {
+  var c = CacheService.getScriptCache(), k = 'cj_' + clave + '_' + cacheGen_();
+  var n = Number(c.get(k) || 0); if (!(n > 0)) return null;
+  var keys = []; for (var i = 0; i < n; i++) keys.push(k + '_' + i);
+  var partes = c.getAll(keys), txt = '';
+  for (var j = 0; j < n; j++) { if (partes[keys[j]] == null) return null; txt += partes[keys[j]]; }
+  var blob = Utilities.newBlob(Utilities.base64Decode(txt), 'application/x-gzip');
+  return JSON.parse(Utilities.ungzip(blob).getDataAsString('UTF-8'));
+}
+function cacheGuardar_(clave, obj, seg) {
+  var c = CacheService.getScriptCache(), k = 'cj_' + clave + '_' + cacheGen_();
+  var b64 = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(obj), 'application/json')).getBytes());
+  var TROZO = 90000, m = {}, n = Math.ceil(b64.length / TROZO);
+  if (n > 9) return;                               // mas de ~800 KB comprimido: no vale la pena
+  for (var i = 0; i < n; i++) m[k + '_' + i] = b64.substr(i * TROZO, TROZO);
+  c.putAll(m, seg); c.put(k, String(n), seg);
+}
+function conCache_(clave, seg, fn) {
+  try { var v = cacheLeer_(clave); if (v) { v.deCache = true; return v; } } catch (e) {}
+  var r = fn();
+  try { if (r && r.ok) cacheGuardar_(clave, r, seg); } catch (e) {}
+  return r;
+}
 
 function json_(obj) {
   // La version viaja en cada respuesta: es la forma rapida de saber si lo desplegado es lo que crees
@@ -1018,7 +1065,9 @@ function doGet(e) {
 function doPost(e) {
   var tipo = '?', ct = '', tok = '';
   try { var d = JSON.parse(e.postData.contents); tipo = d.tipo || (d.codigo || d.row !== undefined ? 'fotos' : '?'); ct = d._ct; tok = d.token; } catch (x) {}
-  return medir_('POST', tipo, ct, tok, function() { return doPostReal_(e); });
+  var resp = medir_('POST', tipo, ct, tok, function() { return doPostReal_(e); });
+  if (tipo !== 'login' && tipo !== 'logout' && tipo !== '?') invalidarCache_();   // v28.36: lo escrito invalida la cache
+  return resp;
 }
 
 function doGetReal_(e) {
@@ -1063,16 +1112,20 @@ function rutearGet_(e) {
   // Lista de productos por el script, para poder despublicar el CSV.
   // A un vendedor se le entrega sin las columnas de costo: no viajan a su telefono.
   if (accion === 'productos') {
-    return json_(listaProductos_(ssA, usr.rol === 'SOCIO'));
+    var socioP = usr.rol === 'SOCIO';
+    return json_(conCache_('productos_' + (socioP ? 'S' : 'V'), 300, function() { return listaProductos_(ssA, socioP); }));
   }
   // v27: EQUIVALENCIAS por el script, para despublicar la ultima hoja que seguia publica en internet.
   if (accion === 'equivalencias') {
-    var shE = ssA.getSheetByName('EQUIVALENCIAS');
-    if (!shE) return json_({ok:false, error:'No existe la hoja EQUIVALENCIAS'});
-    var fe = shE.getLastRow() >= 1 ? shE.getRange(1, 1, shE.getLastRow(), 4).getValues()
-      .map(function(r) { return r.map(comoTexto_); }) : [];
-    return json_({ok:true, filas:fe});
+    return json_(conCache_('equivalencias', 900, function() {
+      var shE = ssA.getSheetByName('EQUIVALENCIAS');
+      if (!shE) return {ok:false, error:'No existe la hoja EQUIVALENCIAS'};
+      var fe = shE.getLastRow() >= 1 ? shE.getRange(1, 1, shE.getLastRow(), 4).getValues()
+        .map(function(r) { return r.map(comoTexto_); }) : [];
+      return {ok:true, filas:fe};
+    }));
   }
+  if (accion === 'prov_mapa') return json_(provMapa_(ssA, e.parameter.proveedor || ''));   // v28.36
   if (accion === 'cuentas') {
     return json_({ok:true, cuentas:listaCuentas_(ssA)});
   }
@@ -1087,7 +1140,8 @@ function rutearGet_(e) {
     return json_(catalogoProveedores_(ssA));
   }
   if (accion === 'metodos') {
-    return json_(metodosYAliados_(ssA, e.parameter.sentido));
+    var sentM = String(e.parameter.sentido || '');
+    return json_(conCache_('metodos_' + sentM, 600, function() { return metodosYAliados_(ssA, sentM); }));
   }
   // v28.6 — buscar notas/facturas y reimprimirlas desde el servidor
   if (accion === 'documentos') {
@@ -1213,7 +1267,9 @@ function rutearGet_(e) {
     return json_(estadoCxp_(SpreadsheetApp.getActiveSpreadsheet()));
   }
   if (e.parameter.action === 'stock') {
-    var rS = calcularStock_(SpreadsheetApp.getActiveSpreadsheet(), e.parameter.codigo || '');
+    var codS = e.parameter.codigo || '';
+    var rS = codS ? calcularStock_(SpreadsheetApp.getActiveSpreadsheet(), codS)
+                  : conCache_('stock', 300, function() { return calcularStock_(SpreadsheetApp.getActiveSpreadsheet(), ''); });
     // v27 — auditoria #6: stock lo usa el vendedor para contar; el costo es solo de socios.
     if (usr.rol !== 'SOCIO' && rS && rS.productos) rS.productos.forEach(function(p) { delete p.costo; });
     return json_(rS);
@@ -1222,16 +1278,18 @@ function rutearGet_(e) {
     return json_(conteosPendientes_(SpreadsheetApp.getActiveSpreadsheet()));
   }
   if (e.parameter.action === 'clientes') {
-    var shC = prepararClientes_(ssA);
-    var n = shC ? shC.getLastRow() : 0;
     var esSocio = (usr.rol === 'SOCIO');
-    var vals = n >= 2 ? shC.getRange(2, 1, n - 1, CLI_COLS).getValues().map(function(r) {
-      var f = r.map(function(v) { return String(v == null ? '' : v); });
-      // El porcentaje de comision es informacion de socios: no viaja al telefono de un vendedor.
-      if (!esSocio) f[CLI_PCT - 1] = '';
-      return f;
-    }) : [];
-    return json_({ok:true, clientes:vals});
+    return json_(conCache_('clientes_' + (esSocio ? 'S' : 'V'), 300, function() {
+      var shC = prepararClientes_(ssA);
+      var n = shC ? shC.getLastRow() : 0;
+      var vals = n >= 2 ? shC.getRange(2, 1, n - 1, CLI_COLS).getValues().map(function(r) {
+        var f = r.map(function(v) { return String(v == null ? '' : v); });
+        // El porcentaje de comision es informacion de socios: no viaja al telefono de un vendedor.
+        if (!esSocio) f[CLI_PCT - 1] = '';
+        return f;
+      }) : [];
+      return {ok:true, clientes:vals};
+    }));
   }
   if (e.parameter.action === 'cliente_stats') {
     return json_(statsClientes_(SpreadsheetApp.getActiveSpreadsheet()));
@@ -2718,7 +2776,9 @@ function guardarCompra_(ss, d) {
   var unidades = 0;
   var rows = lineas.map(function(l) {
     var cant = Number(l.cantidad) || 0; unidades += cant;
-    return [d.idCompra||'', fecha, d.proveedor, l.codigo||'', l.producto||'', cant, '', '', l.nuevo ? 'SI' : '', 'PENDIENTE COSTO'];
+    // v28.36 — si la linea vino de la nota del proveedor (PDF/Excel), su costo unitario queda como sugerencia del costeo
+    var cN = Number(l.costoNota) > 0 ? Math.round(Number(l.costoNota) * 10000) / 10000 : '';
+    return [d.idCompra||'', fecha, d.proveedor, l.codigo||'', l.producto||'', cant, cN, cN === '' ? '' : round2_(cN * cant), l.nuevo ? 'SI' : '', 'PENDIENTE COSTO'];
   });
   var r0 = shD.getLastRow() + 1;
   asegurarFilas_(shD, r0 + rows.length - 1);     // v28.4
@@ -2730,7 +2790,43 @@ function guardarCompra_(ss, d) {
   formatoFecha_(shC, shC.getLastRow(), 2);
   var iniciados = [];
   try { iniciados = stockPorRecepcion_(ss, d, lineas); } catch (eS) { Logger.log('stockPorRecepcion_: ' + eS); }
+  try { aprenderProv_(ss, d.proveedor, lineas, d.recibidoPor); } catch (eA) { Logger.log('aprenderProv_: ' + eA); }   // v28.36
   return {nuevos:nuevos, asignados:asignados, stockIniciado:iniciados.length};
+}
+
+
+// v28.36 — CODIGOS DEL PROVEEDOR. Al importar la nota de un proveedor (PDF/Excel) cada linea trae su codigo o su
+// descripcion tal como la escribe el proveedor. La primera vez se elige a que producto nuestro corresponde; desde ahi
+// el sistema lo recuerda (hoja PROV_CODIGOS) y la proxima nota se reconoce sola.
+var PC_COLS = ['PROVEEDOR', 'CLAVE', 'DESCRIPCION_PROV', 'CODIGO', 'FECHA', 'REGISTRADO_POR'];
+function claveProvNorm_(t) {
+  return String(t || '').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Z0-9]+/g, ' ').trim();
+}
+function provMapa_(ss, proveedor) {
+  var sh = hojaAp_(ss, 'PROV_CODIGOS', PC_COLS), mapa = {}, P = claveProvNorm_(proveedor);
+  if (sh.getLastRow() >= 2) sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues().forEach(function(r) {
+    if (P && claveProvNorm_(r[0]) !== P) return;
+    var k = String(r[1] || '').trim(), c = String(r[3] || '').trim();
+    if (k && c) mapa[k] = c;                         // la ultima asignacion gana
+  });
+  return {ok:true, proveedor:proveedor, mapa:mapa};
+}
+function aprenderProv_(ss, proveedor, lineas, quien) {
+  var nuevas = (lineas || []).filter(function(l) { return l.claveProv && l.codigo; });
+  if (!nuevas.length) return 0;
+  var actual = provMapa_(ss, proveedor).mapa, filas = [], hoy = new Date();
+  nuevas.forEach(function(l) {
+    var k = String(l.claveProv).trim();
+    if (actual[k] === String(l.codigo).trim()) return;
+    actual[k] = String(l.codigo).trim();
+    filas.push([proveedor, k, String(l.descProv || '').slice(0, 200), String(l.codigo).trim(), hoy, quien || '']);
+  });
+  if (!filas.length) return 0;
+  var sh = hojaAp_(ss, 'PROV_CODIGOS', PC_COLS), r0 = sh.getLastRow() + 1;
+  asegurarFilas_(sh, r0 + filas.length - 1);
+  sh.getRange(r0, 1, filas.length, PC_COLS.length).setValues(filas);
+  sh.getRange(r0, 5, filas.length, 1).setNumberFormat('dd/MM/yyyy');
+  return filas.length;
 }
 
 // v28.33 — LA RECEPCION ARRANCA EL STOCK. Un producto que nunca se ha contado y llega en una compra no va a la cola
@@ -3581,12 +3677,12 @@ function guardarCliente_(ss, d) {
   if (String(partes.calle || partes.local || partes.sector || '').trim()) datos[3] = componerDireccion_(partes);
   var eraNuevo = !fila;
   if (fila) sh.getRange(fila, 1, 1, CLI_COLS).setValues([datos]);
+  else { sh.appendRow(datos); fila = sh.getLastRow(); }   // v28.36: el alta va aqui (antes colgaba del if de la cedula)
   // v28.15 — SI CAMBIA LA CEDULA, CAMBIA EN TODO EL HISTORICO. La cuenta por cobrar, las comisiones de aliado y
   // los apartados se agrupan por cedula: al corregir V-12435 -> V-25951184 solo en CLIENTES, la deuda de David se
   // partio en dos cuentas con el mismo nombre (la venta nueva quedo con la cedula nueva y lo viejo con la vieja).
   var propagadas = 0;
-  if (fila && rifViejo && d.rif && rifViejo !== String(d.rif).trim()) propagadas = cambiarRifEnHistorico_(ss, rifViejo, String(d.rif).trim());
-  else { sh.appendRow(datos); fila = sh.getLastRow(); }
+  if (!eraNuevo && rifViejo && d.rif && rifViejo !== String(d.rif).trim()) propagadas = cambiarRifEnHistorico_(ss, rifViejo, String(d.rif).trim());
   formatoFecha_(sh, fila, 6);
   var final = sh.getRange(fila, 1, 1, CLI_COLS).getValues()[0];
   return {ok:true, tipo:'cliente', nuevo:eraNuevo, actualizado:!eraNuevo, fila:fila, rifPropagado:propagadas,
