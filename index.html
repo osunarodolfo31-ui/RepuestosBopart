@@ -1,7 +1,12 @@
 <!DOCTYPE html>
 <!--
   Repuesto BoParts — index.html
-  VERSION: v11.8 (2026-11-30) | build 2026-12-06.1 | requiere Apps Script v28.20
+  VERSION: v11.9 (2026-12-13) | build 2026-12-13.1 | requiere Apps Script v28.20
+  v11.9: boton COPIAR al lado de Compartir por WhatsApp. Copia el mismo mensaje (nombre, codigo, precio y fotos)
+  para pegarlo en Instagram, Facebook, Mercado Libre o en un chat ya abierto. Si el navegador no deja usar el
+  portapapeles moderno (pagina vieja en cache, WebView), copia con el metodo de respaldo. El mensaje sale de una
+  sola funcion (mensajeProducto), asi WhatsApp y Copiar nunca dicen cosas distintas.
+  VERSION anterior: v11.8 (2026-11-30) | build 2026-12-06.1 | requiere Apps Script v28.20
   v11.8: LA TASA BCV Y LA DE TRABAJO SE QUEDABAN VIEJAS. Solo se pedian al abrir la pagina; un telefono o una
   computadora con la lista abierta desde dias atras seguia con el BCV de ese dia, y dos aparatos daban distinto
   precio en $ BCV para los mismos Bs (30/11: 15,56 en la PC y 15,44 en el telefono, con BCV 928,55 vigente).
@@ -237,6 +242,13 @@
   .share-btn{width:100%;padding:13px;background:var(--brand);color:#111;border:none;border-radius:var(--radius);font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;display:flex;align-items:center;justify-content:center;gap:8px;margin-top:12px;-webkit-tap-highlight-color:transparent}
   .share-btn:active{opacity:.8}
   .share-btn svg{width:18px;height:18px;fill:currentColor}
+  /* v11.9: fila WhatsApp + Copiar */
+  .share-row{display:flex;gap:8px;margin-top:12px}
+  .share-row .share-btn{margin-top:0;flex:1}
+  .copy-btn{flex:0 0 auto;min-width:108px;padding:13px 14px;background:transparent;color:var(--brand);border:1.5px solid var(--brand);border-radius:var(--radius);font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;display:flex;align-items:center;justify-content:center;gap:6px;-webkit-tap-highlight-color:transparent}
+  .copy-btn:active{opacity:.8}
+  .copy-btn svg{width:17px;height:17px;fill:currentColor}
+  .copy-btn.ok{background:#16a34a;border-color:#16a34a;color:#fff}
 
 
   .badge-equiv{background:rgba(99,102,241,0.2);color:#818CF8;border:1px solid rgba(99,102,241,0.3)}
@@ -334,7 +346,7 @@
 
 // v10: la lista viene del script, no del CSV publicado. Asi LISTA DE PRODUCTOS puede dejar de estar publicada.
 const SCRIPT_URL_SESION = 'https://script.google.com/macros/s/AKfycbwSOG2btzrvEt-VklzXY8_LlYlkT2nGACRNK2gt61t3gDRs8ZDsmUFRhN99teDTKIlsSg/exec';
-const APP_VERSION = 'v11.8';
+const APP_VERSION = 'v11.9';
 var VER_SCRIPT = '?';
 /* v11.3: el sello mentia de otra forma. La version salia tambien de la LISTA GUARDADA en el telefono,
    que puede ser de hace dias, asi que la pantalla podia decir "script v21.4" con un v25 desplegado.
@@ -819,10 +831,16 @@ function openDetail(idx) {
     ${modoPrecio === 'cashea' && p.precio ? `<div class="cas-row"><div class="s">Lista ${fmtUSD(p.precio)} + ${CAS_REC}% · va con factura, IVA incluido · la inicial la dice la app</div></div>` : ''}
     ${modoPrecio !== 'cashea' && hayBCV() && p.bs ? `<div class="cas-row" onclick="ponerModo('cashea')"><div><div class="t">Con Cashea</div><div class="s">${fmtBS(bsCashea(p))} · toca para ver la lista así</div></div><div class="v">$${casheaBCV(p).toFixed(2)} <span class="castag">BCV</span></div></div>` : ''}
     ${p.codigo ? `<div class="sheet-code"><span class="label">Código</span><span class="val">${escHtml(p.codigo)}</span></div>` : ''}
-    <button class="share-btn" onclick="shareProduct(${idx})">
-      <svg viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92s2.92-1.31 2.92-2.92-1.31-2.92-2.92-2.92z"/></svg>
-      Compartir por WhatsApp
-    </button>
+    <div class="share-row">
+      <button class="share-btn" onclick="shareProduct(${idx})">
+        <svg viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92s2.92-1.31 2.92-2.92-1.31-2.92-2.92-2.92z"/></svg>
+        WhatsApp
+      </button>
+      <button class="copy-btn" id="copy-btn-${idx}" onclick="copiarProducto(${idx})">
+        <svg viewBox="0 0 24 24"><path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg>
+        Copiar
+      </button>
+    </div>
   `;
   overlay.classList.add('show');
   sheet.classList.add('show');
@@ -881,9 +899,8 @@ document.addEventListener('visibilitychange', function() {
 window.addEventListener('focus', function() { if (Date.now() - ULT_SYNC_TASA > 120000) sincronizarTasa(); });
 setInterval(function() { if (document.visibilityState === 'visible') sincronizarTasa(); }, 600000);
 
-function shareProduct(idx) {
-  const p = PRODUCTS[idx];
-  if (!p) return;
+// v11.9: un solo armado del mensaje para WhatsApp y para Copiar.
+function mensajeProducto(p) {
   const nombre = p.producto;
   const codigo = p.codigo ? `📦 Código: ${p.codigo}\n` : '';
   const bs = p.bs ? `Bs ${Math.round(p.bs).toLocaleString('es-VE')}` : '—';
@@ -899,10 +916,50 @@ function shareProduct(idx) {
     : modoPrecio === 'bcv'
     ? `💵 Precio: ${bs}\n💲 Equivalente en divisa a BCV: ${usd}`
     : `💵 Precio: ${bs}\n🤑 Oferta en Divisa: ${usd}\n\n_Cancelando en dólares obtienes un precio preferencial_ 😉`;
-  const msg = `🔧 *${nombre}*\n${codigo}\n${lineaUsd}${fotoLinks}\n\n📍 *Repuesto BoParts*\n📞 0412-3185778 / 0414-9536708`;
+  return `🔧 *${nombre}*\n${codigo}\n${lineaUsd}${fotoLinks}\n\n📍 *Repuesto BoParts*\n📞 0412-3185778 / 0414-9536708`;
+}
 
-  const url = 'https://wa.me/?text=' + encodeURIComponent(msg);
+function shareProduct(idx) {
+  const p = PRODUCTS[idx];
+  if (!p) return;
+  const url = 'https://wa.me/?text=' + encodeURIComponent(mensajeProducto(p));
   window.open(url, '_blank');
+}
+
+// v11.9: Copiar. Portapapeles moderno si el navegador lo permite; si no, textarea + execCommand.
+function copiarRespaldo(texto) {
+  const ta = document.createElement('textarea');
+  ta.value = texto;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, texto.length);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  document.body.removeChild(ta);
+  return ok;
+}
+function marcarCopiado(idx, ok) {
+  const b = document.getElementById('copy-btn-' + idx);
+  if (!b) return;
+  const original = b.innerHTML;
+  b.classList.toggle('ok', ok);
+  b.textContent = ok ? '✓ Copiado' : 'No se pudo';
+  setTimeout(function() { b.classList.remove('ok'); b.innerHTML = original; }, 1800);
+}
+function copiarProducto(idx) {
+  const p = PRODUCTS[idx];
+  if (!p) return;
+  const texto = mensajeProducto(p);
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(texto)
+      .then(function() { marcarCopiado(idx, true); })
+      .catch(function() { marcarCopiado(idx, copiarRespaldo(texto)); });
+  } else {
+    marcarCopiado(idx, copiarRespaldo(texto));
+  }
 }
 
 // El carrusel se desplaza de verdad (scroll horizontal): funciona con el dedo, con las flechas y en la PC.
