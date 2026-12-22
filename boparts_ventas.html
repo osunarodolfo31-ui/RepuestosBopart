@@ -1,7 +1,12 @@
 <!DOCTYPE html>
 <!--
   Repuesto BoParts — boparts_ventas.html
-  VERSION: v15.15 (2026-12-05) | build 2026-12-06.1 | requiere Apps Script v28.26
+  VERSION: v15.16 (2026-12-22) | build 2026-12-22.1 | requiere Apps Script v28.38
+  v15.16: PRECIO Y CREDITO LOS REVISA EL SERVIDOR. Si un vendedor baja mas de 10% de la lista, o da credito sin permiso
+  o por encima del limite, el servidor dice que no y la pantalla pide el PIN PERSONAL de un socio (el de entrar al
+  sistema). El PIN no se guarda. Ya no se usa el PIN compartido para pasar el limite de credito. Si una venta habia
+  quedado a medias, el reintento la completa y se avisa.
+  VERSION anterior: v15.15 (2026-12-05) | build 2026-12-06.1 | requiere Apps Script v28.26
   v15.15: ALIADO AUTOMATICO POR CLIENTE. Si el cliente de la venta es el negocio de un aliado (CLIENTES: NEGOCIO del
   aliado = nombre del cliente, p. ej. TALLER DIESEL -> Luis Zambrano), el aliado se marca solo y se avisa. Se puede
   quitar a mano si esa compra no le toca. Antes dependia de acordarse: entre sep y dic quedaron 40 ventas de Taller
@@ -286,7 +291,7 @@ select option{background:#1E1E1E;color:var(--ink)}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
-<script src="boparts_pdf.js?v=2026-12-06.1"></script>
+<script src="boparts_pdf.js?v=2026-12-22.1"></script>
 </head>
 <body>
 
@@ -618,8 +623,8 @@ select option{background:#1E1E1E;color:var(--ink)}
   </div>
 </div>
 
-<script src="boparts_sesion.js?v=2026-12-06.1"></script>
-<script src="boparts_clientes.js?v=2026-12-06.1"></script>
+<script src="boparts_sesion.js?v=2026-12-22.1"></script>
+<script src="boparts_clientes.js?v=2026-12-22.1"></script>
 <script>
 
 
@@ -635,7 +640,7 @@ function sellarVersion(d) {
   if (t) t.textContent = 'app ' + APP_VERSION + ' \u00b7 script ' + VER_SCRIPT;
   return d;
 }
-var APP_VERSION = 'v15.15';
+var APP_VERSION = 'v15.16';
 var TASA        = parseFloat(localStorage.getItem('motoauto_tasa') || '0');
 var TASA_ORIGEN = TASA ? 'guardada' : 'ninguna';
 
@@ -1878,10 +1883,9 @@ function guardarVenta() {
     }
     var lim = parseNum(clienteVenta.limite);
     if (lim > 0 && (saldoCliente + creditoUSD) > lim + 0.009) {
-      var pin = prompt('Con esta venta ' + clienteVenta.nombre + ' quedaria en ' + fmtUSD(saldoCliente + creditoUSD) +
-        ' y su limite es ' + fmtUSD(lim) + '.\nPIN de socios para autorizar:');
-      if (pin === null) return;
-      if (hashPin(String(pin).trim()) !== PIN_HASH_SOCIOS) { toast('PIN incorrecto: la venta no se registro', 'err'); return; }
+      // v15.16: a un vendedor el servidor le pide el PIN de un socio; a un socio solo se le avisa
+      if (!confirm('Con esta venta ' + clienteVenta.nombre + ' quedaria en ' + fmtUSD(saldoCliente + creditoUSD) +
+        ' y su limite es ' + fmtUSD(lim) + '.\n¿Seguir?')) return;
     }
     cliSel = clienteVenta;
   }
@@ -1947,7 +1951,7 @@ function guardarVenta() {
   var btn = document.getElementById('btnVenta');
   if (btn) { btn.disabled = true; btn.textContent = 'Guardando...'; }
 
-  postScript(payload)
+  enviarVenta(payload)
     .then(function(d) {
       if (btn) { btn.disabled = false; btn.textContent = 'Registrar Venta'; }
       if (d && d.sesion) {
@@ -1975,7 +1979,7 @@ function guardarVenta() {
       // caso en que Reinaldo reintento despues de un error y necesita saber que no quedaron dos.
       document.getElementById('successMsg').textContent =
         (d.repetida ? 'Esta venta YA estaba registrada' + (d.numNota ? ' como nota ' + d.numNota : '') +
-                      '. NO se duplico.\n\n' : '') +
+                      (d.completada ? ', pero habia quedado a medias. Se completo ahora.\n\n' : '. NO se duplico.\n\n') : '') +
         vendedor + ' - ' + fmtUSD(usd) + ' / ' + fmtBS(bs) +
         (hayCredito ? '\nA credito: ' + fmtUSD(creditoUSD) + ' - ' + cliSel.nombre : '') +
         (cashea.financiado > 0 ? '\n\nCASHEA: cargar en la app ' + fmtUSD(Math.round(bs / TASA_BCV * 100) / 100) + ' BCV' +
@@ -2004,6 +2008,18 @@ function guardarVenta() {
 
 // POST a Apps Script con respuesta legible.
 // Content-Type text/plain evita el preflight CORS que Apps Script no soporta.
+// v15.16 — la venta que pasa del permiso del vendedor vuelve con necesitaSocio: se pide el PIN y se reenvia la MISMA venta
+// (mismo ID). El PIN viaja solo en ese envio y lo revisa el servidor.
+function enviarVenta(payload) {
+  return postScript(payload).then(function(d) {
+    if (!d || !d.necesitaSocio) return d;
+    var pin = prompt(d.error + '\n\nPIN de un socio para autorizar:');
+    if (pin === null || !String(pin).trim()) return d;
+    var otra = {}; for (var k in payload) otra[k] = payload[k];
+    otra.pinSocio = String(pin).trim();
+    return enviarVenta(otra);
+  });
+}
 function postScript(payload) {
   return fetch(SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:JSON.stringify(payload)})
     .then(function(r) { return r.text(); })
