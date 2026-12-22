@@ -1,7 +1,10 @@
 <!DOCTYPE html>
 <!--
   Repuesto BoParts — boparts_gerencia.html
-  VERSION: v4.3 (2026-11-22) | build 2026-12-22.1 | requiere Apps Script v28.31
+  VERSION: v4.4 (2026-12-22) | build 2026-12-22.2 | requiere Apps Script v28.39
+  v4.4: POR APROBAR. Arriba de todo salen los descuentos sobre lo permitido y las ventas a socio que registro un vendedor,
+  con Aprobar y Rechazar. Rechazar una venta a socio la anula completa; rechazar un descuento solo lo deja marcado.
+  VERSION anterior: v4.3 (2026-11-22) | build 2026-12-06.1 | requiere Apps Script v28.31
   v4.3: una factura de proveedor puede tener varias fotos (Foto 1, Foto 2...).
   VERSION anterior: v4.2 (2026-11-17) | build 2026-11-17.4 | requiere Apps Script v28.27
   v4.2: el boton de liquidar un aliado lleva a Dinero, donde se elige metodo, banco y tasa.
@@ -402,6 +405,7 @@ select option{background:#1E1E1E;color:var(--ink)}
 
 <div class="container">
 
+  <div id="aprobBox"></div>
   <div class="section">
     <div class="tabs" id="tabs">
       <button class="tab on" data-p="hoy">Hoy</button>
@@ -549,8 +553,8 @@ select option{background:#1E1E1E;color:var(--ink)}
   </div>
 </div>
 
-<script src="boparts_sesion.js?v=2026-12-22.1"></script>
-<script src="boparts_clientes.js?v=2026-12-22.1"></script>
+<script src="boparts_sesion.js?v=2026-12-22.2"></script>
+<script src="boparts_clientes.js?v=2026-12-22.2"></script>
 <script>
 
 
@@ -563,7 +567,7 @@ function sellarVersion(d) {
   if (t) t.textContent = 'app ' + APP_VERSION + ' \u00b7 script ' + VER_SCRIPT;
   return d;
 }
-var APP_VERSION = 'v4.3';
+var APP_VERSION = 'v4.4';
 var TASA = parseFloat(localStorage.getItem('motoauto_tasa') || '0');
 var periodo = 'hoy', DATA = null;
 
@@ -591,6 +595,7 @@ function validarPin() {
 }
 function abrirGerencia() {
   document.getElementById('pinov').classList.add('off');
+  cargarAprobaciones();
   cargarTasa();
   cargarCategorias();
   cargarApartados();
@@ -955,6 +960,47 @@ function enviarPagoCxp(prov, idFact, monto, cuenta, clave) {
       toast(e && e.rechazo ? 'No se registro: ' + e.message
                            : 'No se pudo confirmar el pago (' + (e && e.message || 'sin conexion') + '). Toca Pagar otra vez: si ya habia quedado, no se duplica.', 'err');
     });
+}
+
+// ---- POR APROBAR (v4.4) ---------------------------------------------------
+var APROB = [];
+function cargarAprobaciones() {
+  fetch(SCRIPT_URL + '?action=aprobaciones&t=' + Date.now()).then(leerJSON).then(function(d) {
+    if (!d || !d.ok) throw new Error((d && d.error) || 'sin respuesta');
+    APROB = d.pendientes; pintarAprobaciones(d.resueltas || []);
+  }).catch(function(e) {
+    document.getElementById('aprobBox').innerHTML = '<div class="section"><div class="stitle">Por aprobar</div><div class="aviso">No se pudo cargar (' + escHtml(e.message) + '). <a href="#" onclick="cargarAprobaciones();return false">Reintentar</a></div></div>';
+  });
+}
+function pintarAprobaciones(hechas) {
+  var el = document.getElementById('aprobBox');
+  if (!APROB.length && !hechas.length) { el.innerHTML = ''; return; }
+  var h = '<div class="section"' + (APROB.length ? ' style="border:1.5px solid var(--red)"' : '') + '><div class="stitle"' + (APROB.length ? ' style="color:var(--red)"' : '') + '>Por aprobar · ' + APROB.length + '</div>';
+  APROB.forEach(function(a, i) {
+    h += '<div class="cli open" style="margin-bottom:10px"><div class="h" style="cursor:default"><div><div class="nm">' +
+      (a.tipo === 'VENTA A SOCIO' ? 'Venta a socio: ' : 'Descuento: ') + escHtml(a.cliente || 'sin cliente') + '</div><div class="sb">Nota ' + escHtml(a.nota) + ' · ' + escHtml(a.vendedor) + ' · ' + escHtml(a.fecha) + '</div></div>' +
+      '<div class="rt">' + usd(a.total) + '</div></div><div class="det" style="display:block"><div style="font-size:13px;margin-bottom:6px">' + escHtml(a.productos) + '</div>' +
+      '<div class="aviso">' + escHtml(a.detalle) + (a.razon ? '<br><b>Motivo:</b> ' + escHtml(a.razon) : '') + '</div>' +
+      '<div style="display:flex;gap:8px;margin-top:10px"><button class="tab on" style="flex:1;padding:12px" onclick="resolverAprob(' + i + ',\'APROBADA\',this)">Aprobar</button>' +
+      '<button class="tab" style="flex:1;padding:12px" onclick="resolverAprob(' + i + ',\'RECHAZADA\',this)">Rechazar</button></div></div></div>';
+  });
+  if (hechas.length) h += '<details><summary style="padding:10px 0;cursor:pointer;font-size:13px">Ultimas resueltas</summary>' + hechas.map(function(a) {
+    return '<div style="font-size:13px;padding:6px 0">' + escHtml(a.fecha) + ' · ' + escHtml(a.cliente) + ' · ' + usd(a.total) + ' · <b>' + escHtml(a.estado) + '</b> por ' + escHtml(a.por) + '</div>'; }).join('') + '</details>';
+  el.innerHTML = h + '</div>';
+}
+function resolverAprob(i, dec, btn) {
+  var a = APROB[i], com = '';
+  if (dec === 'RECHAZADA') {
+    com = prompt((a.tipo === 'VENTA A SOCIO' ? 'La venta se ANULA completa: vuelve al inventario y se quita la deuda.' : 'La venta queda registrada; solo se marca como rechazada.') + '\n\n¿Por que la rechazas?');
+    if (com === null) return;
+    if (com.trim().length < 5) { toast('Escribe el motivo (5 letras o mas)', 'err'); return; }
+  }
+  btn.disabled = true;
+  fetch(SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:JSON.stringify({tipo:'aprobacion', idVenta:a.idVenta, decision:dec, comentario:com})})
+    .then(leerJSON).then(function(d) {
+      if (!d || !d.ok) throw new Error((d && d.error) || 'sin respuesta');
+      toast(dec === 'APROBADA' ? 'Aprobada' : d.anulada ? 'Rechazada y anulada' : 'Marcada como rechazada', 'ok'); cargarAprobaciones();
+    }).catch(function(e) { btn.disabled = false; toast('No se pudo: ' + e.message, 'err'); cargarAprobaciones(); });
 }
 
 // ---- DIFERENCIAS DE INVENTARIO -------------------------------------------

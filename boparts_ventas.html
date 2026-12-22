@@ -1,7 +1,11 @@
 <!DOCTYPE html>
 <!--
   Repuesto BoParts — boparts_ventas.html
-  VERSION: v15.16 (2026-12-22) | build 2026-12-22.1 | requiere Apps Script v28.38
+  VERSION: v15.17 (2026-12-22) | build 2026-12-22.2 | requiere Apps Script v28.39
+  v15.17: AVISAR EN VEZ DE BLOQUEAR. Un descuento o redondeo mayor a lo permitido se confirma con un motivo, se registra y
+  queda por aprobar en Gerencia. La venta a socio ya no pide PIN: el vendedor la registra sin ver el costo, va a la cuenta
+  del socio y tambien queda por aprobar. El credito sin permiso o sobre el limite sigue pidiendo el PIN de un socio.
+  VERSION anterior: v15.16 (2026-12-22) | build 2026-12-22.1 | requiere Apps Script v28.38
   v15.16: PRECIO Y CREDITO LOS REVISA EL SERVIDOR. Si un vendedor baja mas de 10% de la lista, o da credito sin permiso
   o por encima del limite, el servidor dice que no y la pantalla pide el PIN PERSONAL de un socio (el de entrar al
   sistema). El PIN no se guarda. Ya no se usa el PIN compartido para pasar el limite de credito. Si una venta habia
@@ -291,7 +295,7 @@ select option{background:#1E1E1E;color:var(--ink)}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
-<script src="boparts_pdf.js?v=2026-12-22.1"></script>
+<script src="boparts_pdf.js?v=2026-12-22.2"></script>
 </head>
 <body>
 
@@ -394,14 +398,14 @@ select option{background:#1E1E1E;color:var(--ink)}
   </div>
 
   <!-- FORMA DE PAGO -->
-  <div class="section">
+  <div class="section" id="secPago">
     <div class="stitle">Forma de Pago</div>
     <div id="pagosEl"></div>
     <button class="addpbtn" onclick="addPago()">+ Agregar forma de pago</button>
   </div>
 
   <!-- FACTURAR -->
-  <div class="section">
+  <div class="section" id="secFact">
     <div class="stitle">Facturacion</div>
     <div class="togwrap">
       <div>
@@ -418,14 +422,14 @@ select option{background:#1E1E1E;color:var(--ink)}
     <div class="togwrap">
       <div>
         <div class="toglbl">Retiro de socio (a precio de costo)</div>
-        <div class="togsub" id="socioSub">Requiere PIN de socios</div>
+        <div class="togsub" id="socioSub">Queda por aprobar en Gerencia</div>
       </div>
       <button class="tog" id="socioTog" onclick="toggleSocio()"></button>
     </div>
     <div class="asel" id="socioSel">
       <label>Socio que se lleva la mercancia</label>
       <select id="selSocio" onchange="renderPagos()"><option value="">Seleccionar...</option><option>RODOLFO</option><option>JAVIER</option></select>
-      <div class="cprev">Los precios pasan a costo. Puede pagarse ahora o quedar como cuenta por cobrar del socio (metodo CREDITO).</div>
+      <div class="cprev" id="socioTxt">Los precios pasan a costo. Puede pagarse ahora o quedar como cuenta por cobrar del socio (metodo CREDITO).</div>
     </div>
   </div>
 
@@ -623,8 +627,8 @@ select option{background:#1E1E1E;color:var(--ink)}
   </div>
 </div>
 
-<script src="boparts_sesion.js?v=2026-12-22.1"></script>
-<script src="boparts_clientes.js?v=2026-12-22.1"></script>
+<script src="boparts_sesion.js?v=2026-12-22.2"></script>
+<script src="boparts_clientes.js?v=2026-12-22.2"></script>
 <script>
 
 
@@ -640,7 +644,7 @@ function sellarVersion(d) {
   if (t) t.textContent = 'app ' + APP_VERSION + ' \u00b7 script ' + VER_SCRIPT;
   return d;
 }
-var APP_VERSION = 'v15.16';
+var APP_VERSION = 'v15.17';
 var TASA        = parseFloat(localStorage.getItem('motoauto_tasa') || '0');
 var TASA_ORIGEN = TASA ? 'guardada' : 'ninguna';
 
@@ -1026,7 +1030,7 @@ function renderCart() {
     document.getElementById('tbar').style.display = 'none';
     return;
   }
-  document.getElementById('tbar').style.display = 'block';
+  document.getElementById('tbar').style.display = socioPorVendedor() ? 'none' : 'block';
   var h = '';
   for (var i = 0; i < cart.length; i++) {
     var c = cart[i];
@@ -1043,6 +1047,7 @@ function renderCart() {
             '<button class="qbtn" onclick="qUp(' + i + ')">+</button>' +
           '</div>' +
         '</div>' +
+        (socioPorVendedor() ? '<div><label>Precio</label><div class="csub">A costo</div></div></div>' + avisoDisponible(c) + '</div>' :
         '<div><label>Precio USD</label>' +
           '<input type="number" value="' + c.precio.toFixed(2) + '" step="0.01" onchange="setP(' + i + ',this.value)" style="text-align:center">' +
           (CASHEA_ON && !modoSocio ? '<div style="font-size:10px;color:var(--ink-muted);text-align:center;margin-top:2px">lista <s>' + fmtUSD(precioLista(c)) + '</s> +' + CAS.recargo + '%</div>' : '') +
@@ -1052,7 +1057,7 @@ function renderCart() {
         '</div>' +
       '</div>' +
       avisoDisponible(c) +
-    '</div>';
+    '</div>');
   }
   el.innerHTML = h;
 }
@@ -1238,7 +1243,7 @@ function pintarRedondeo() {
   }
   if (r.pasaTope) {
     av.style.display = 'block'; av.style.borderLeftColor = 'var(--red)';
-    av.innerHTML = 'Ese redondeo pasa del <b>' + RED_TOPE + '%</b> permitido. Si es un descuento, lo registra un socio.';
+    av.innerHTML = 'Ese redondeo pasa del <b>' + RED_TOPE + '%</b> permitido. Se registra y queda por aprobar en Gerencia.';
   } else av.style.display = 'none';
 }
 // v15.5 — Lo que el cliente paga es el precio de la lista, se facture o no (el IVA va incluido).
@@ -1475,19 +1480,20 @@ function toggleFacturar() {
 }
 
 var modoSocio = false;
-var PIN_HASH_SOCIOS = 911136;   // mismo PIN que Gerencia
-function hashPin(t) { var h = 5381; for (var i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h % 1000000; }
+// v15.17: el vendedor registra el retiro sin ver el costo; lo pone el servidor y va a la cuenta del socio.
+function socioPorVendedor() { return modoSocio && !soySocio(); }
+function pintarSocio() {
+  var sv = socioPorVendedor();
+  ['secPago', 'secFact', 'secCliente'].forEach(function(id) { var x = document.getElementById(id); if (x) x.style.display = sv ? 'none' : ''; });
+  document.getElementById('socioSub').textContent = !modoSocio ? 'Queda por aprobar en Gerencia' : sv ? 'Se carga a la cuenta del socio' : 'Los precios del carrito estan a costo';
+  if (sv) document.getElementById('socioTxt').textContent = 'Va a precio de costo a la cuenta del socio. Un socio la aprueba en Gerencia.';
+}
 function toggleSocio() {
   if (!modoSocio && CASHEA_ON) { toast('Apaga Cashea antes de vender a un socio', 'err'); return; }
-  if (!modoSocio) {
-    var pin = prompt('PIN de socios para vender a costo:');   // se pide siempre, no se recuerda
-    if (pin === null) return;
-    if (hashPin(String(pin).trim()) !== PIN_HASH_SOCIOS) { toast('PIN incorrecto', 'err'); return; }
-  }
   modoSocio = !modoSocio;
   document.getElementById('socioTog').classList.toggle('on', modoSocio);
   document.getElementById('socioSel').classList.toggle('open', modoSocio);
-  document.getElementById('socioSub').textContent = modoSocio ? 'Los precios del carrito estan a costo' : 'Requiere PIN de socios';
+  pintarSocio();
   var selC = document.getElementById('selC');
   if (modoSocio) { if (!selC.querySelector('option[value="SOCIO"]')) selC.insertAdjacentHTML('beforeend', '<option value="SOCIO">SOCIO (retiro a costo)</option>'); selC.value = 'SOCIO'; }
   else { var op = selC.querySelector('option[value="SOCIO"]'); if (op) op.remove(); selC.value = ''; }
@@ -1771,6 +1777,34 @@ function updateComPrev() {
   el.classList.add('open');
 }
 
+function asegurarIdVenta(now) {
+  if (idVentaActual) return;
+  guardarIdVenta('V' + now.getFullYear() + pad2(now.getMonth()+1) + pad2(now.getDate()) + '-' +
+    pad2(now.getHours()) + pad2(now.getMinutes()) + pad2(now.getSeconds()) + '-' + Math.random().toString(36).substr(2,4).toUpperCase());
+}
+// v15.17 — retiro de socio registrado por un vendedor. Solo viaja que se llevo y cuanto: el costo lo pone el servidor.
+function guardarVentaSocio(vendedor) {
+  var socio = document.getElementById('selSocio').value, now = new Date();
+  if (!socio) { toast('Indica que socio se lleva la mercancia', 'err'); return; }
+  if (!confirm('Se carga a la cuenta de ' + socio + ':\n' + cart.map(function(c) { return c.cantidad + ' x ' + c.producto; }).join('\n') + '\n\n¿Registrar?')) return;
+  asegurarIdVenta(now);
+  var btn = document.getElementById('btnVenta'); btn.disabled = true; btn.textContent = 'Guardando...';
+  enviarVenta({tipo:'venta', idVenta:idVentaActual, fecha:now.toLocaleDateString('es-VE'), hora:now.toLocaleTimeString('es-VE', {hour:'2-digit', minute:'2-digit'}),
+    vendedor:vendedor, canal:'SOCIO', socio:socio, tasa:TASA, tasaBCV:TASA_BCV, notas:document.getElementById('txtNotas').value,
+    lineas:cart.map(function(c) { return {codigo:c.codigo, producto:c.producto, cantidad:c.cantidad}; })})
+    .then(function(d) {
+      btn.disabled = false; btn.textContent = 'Registrar Venta';
+      if (d && d.sesion) { olvidarSesion(); mostrarLogin(); toast('Tu sesion vencio. Entra y toca Registrar otra vez.', 'err'); return; }
+      if (!d || !d.ok) { if (d && d.rechazada) { toast('La venta NO se registro: ' + d.error, 'err'); return; } throw new Error((d && d.error) || 'sin respuesta'); }
+      toast('Nota ' + d.numNota + ' a la cuenta de ' + socio + '. Queda por aprobar en Gerencia.', 'ok');
+      resetAll(); cargarDisponible();
+    })
+    .catch(function(e) {
+      btn.disabled = false; btn.textContent = 'Registrar Venta';
+      toast('No se pudo confirmar (' + (e && e.message || 'sin conexion') + '). Toca Registrar otra vez: si ya quedo, no se duplica.', 'err');
+    });
+}
+
 // ============================================================
 // GUARDAR VENTA
 // ============================================================
@@ -1781,13 +1815,13 @@ function guardarVenta() {
   if (!canal)    { toast('Selecciona el canal', 'err'); return; }
   if (!cart.length) { toast('Agrega al menos un producto', 'err'); return; }
   if (!TASA || TASA < 1) { toast('No hay tasa de trabajo cargada. La fijan los socios en Gerencia.', 'err'); return; }
+  if (socioPorVendedor()) { guardarVentaSocio(vendedor); return; }
 
   var now  = new Date();
   var fecha = now.toLocaleDateString('es-VE');
   var hora  = now.toLocaleTimeString('es-VE', {hour:'2-digit', minute:'2-digit'});
   // v15.5: IVA incluido. usd = lo que paga el cliente; base e IVA salen de ahi.
   var RED = redondeoActual();
-  if (RED.pasaTope) { toast('El redondeo pasa del ' + RED_TOPE + '% permitido. Lo registra un socio.', 'err'); return; }
   var usd     = baseCarritoUSD();
   var baseUSD = FACTURAR ? baseDeTotal(usd) : usd;
   var ivaUSD  = FACTURAR ? Math.round((usd - baseUSD) * 100) / 100 : 0;
@@ -1804,10 +1838,7 @@ function guardarVenta() {
   // ID unico de la venta: enlaza la fila de VENTAS con sus lineas en VENTAS_DETALLE.
   // Se conserva entre reintentos: si la respuesta se pierde y se vuelve a enviar, el script reconoce
   // el mismo ID y no duplica la venta. Solo se renueva cuando empieza una venta nueva.
-  if (!idVentaActual) {
-    guardarIdVenta('V' + now.getFullYear() + pad2(now.getMonth()+1) + pad2(now.getDate()) + '-' +
-      pad2(now.getHours()) + pad2(now.getMinutes()) + pad2(now.getSeconds()) + '-' + Math.random().toString(36).substr(2,4).toUpperCase());
-  }
+  asegurarIdVenta(now);
   var idVenta = idVentaActual;
   // v15.8: con redondeo, cada linea lleva su parte (precio con 6 decimales) para que el margen sea el real.
   var kRed = RED.activo && RED.listaBs > 0 ? COBRADO_BS / RED.listaBs : 1;
@@ -1980,6 +2011,7 @@ function guardarVenta() {
       document.getElementById('successMsg').textContent =
         (d.repetida ? 'Esta venta YA estaba registrada' + (d.numNota ? ' como nota ' + d.numNota : '') +
                       (d.completada ? ', pero habia quedado a medias. Se completo ahora.\n\n' : '. NO se duplico.\n\n') : '') +
+        (d.porAprobar ? 'Quedo POR APROBAR en Gerencia.\n\n' : '') +
         vendedor + ' - ' + fmtUSD(usd) + ' / ' + fmtBS(bs) +
         (hayCredito ? '\nA credito: ' + fmtUSD(creditoUSD) + ' - ' + cliSel.nombre : '') +
         (cashea.financiado > 0 ? '\n\nCASHEA: cargar en la app ' + fmtUSD(Math.round(bs / TASA_BCV * 100) / 100) + ' BCV' +
@@ -2012,6 +2044,16 @@ function guardarVenta() {
 // (mismo ID). El PIN viaja solo en ese envio y lo revisa el servidor.
 function enviarVenta(payload) {
   return postScript(payload).then(function(d) {
+    if (d && d.necesitaConfirmar) {      // v15.17: descuento sobre lo permitido
+      var mot = '';
+      do {
+        mot = prompt('Revisa el precio:\n' + d.error + '\n\nSi esta bien, escribe el motivo. Queda por aprobar en Gerencia:', mot);
+        if (mot === null) return {ok:false, rechazada:true, error:'cancelaste. Corrige el precio y registra otra vez.'};
+      } while (String(mot).trim().length < 4);
+      var conf = {}; for (var kc in payload) conf[kc] = payload[kc];
+      conf.confirmado = true; conf.razon = String(mot).trim();
+      return enviarVenta(conf);
+    }
     if (!d || !d.necesitaSocio) return d;
     var pin = prompt(d.error + '\n\nPIN de un socio para autorizar:');
     if (pin === null || !String(pin).trim()) return d;
@@ -2120,7 +2162,7 @@ function resetAll() {
   modoSocio = false;
   var tg = document.getElementById('socioTog'); if (tg) tg.classList.remove('on');
   var sb = document.getElementById('socioSel'); if (sb) sb.classList.remove('open');
-  var su = document.getElementById('socioSub'); if (su) su.textContent = 'Requiere PIN de socios';
+  pintarSocio();
   var sl = document.getElementById('selSocio'); if (sl) sl.value = '';
   document.getElementById('selV').value = '';
   document.getElementById('selC').value = '';
