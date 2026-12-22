@@ -1,7 +1,9 @@
 <!DOCTYPE html>
 <!--
   Repuesto BoParts — boparts_gerencia.html
-  VERSION: v4.4 (2026-12-22) | build 2026-12-22.2 | requiere Apps Script v28.39
+  VERSION: v4.5 (2026-12-22) | build 2026-12-22.3 | requiere Apps Script v28.40
+  v4.5: aviso de Cashea: lo que se liquido solo con el correo del banco y lo que no cuadro y hay que hacer en Dinero.
+  VERSION anterior: v4.4 (2026-12-22) | build 2026-12-22.2 | requiere Apps Script v28.39
   v4.4: POR APROBAR. Arriba de todo salen los descuentos sobre lo permitido y las ventas a socio que registro un vendedor,
   con Aprobar y Rechazar. Rechazar una venta a socio la anula completa; rechazar un descuento solo lo deja marcado.
   VERSION anterior: v4.3 (2026-11-22) | build 2026-12-06.1 | requiere Apps Script v28.31
@@ -406,6 +408,7 @@ select option{background:#1E1E1E;color:var(--ink)}
 <div class="container">
 
   <div id="aprobBox"></div>
+  <div id="casheaBox"></div>
   <div class="section">
     <div class="tabs" id="tabs">
       <button class="tab on" data-p="hoy">Hoy</button>
@@ -553,8 +556,8 @@ select option{background:#1E1E1E;color:var(--ink)}
   </div>
 </div>
 
-<script src="boparts_sesion.js?v=2026-12-22.2"></script>
-<script src="boparts_clientes.js?v=2026-12-22.2"></script>
+<script src="boparts_sesion.js?v=2026-12-22.3"></script>
+<script src="boparts_clientes.js?v=2026-12-22.3"></script>
 <script>
 
 
@@ -567,7 +570,7 @@ function sellarVersion(d) {
   if (t) t.textContent = 'app ' + APP_VERSION + ' \u00b7 script ' + VER_SCRIPT;
   return d;
 }
-var APP_VERSION = 'v4.4';
+var APP_VERSION = 'v4.5';
 var TASA = parseFloat(localStorage.getItem('motoauto_tasa') || '0');
 var periodo = 'hoy', DATA = null;
 
@@ -967,7 +970,7 @@ var APROB = [];
 function cargarAprobaciones() {
   fetch(SCRIPT_URL + '?action=aprobaciones&t=' + Date.now()).then(leerJSON).then(function(d) {
     if (!d || !d.ok) throw new Error((d && d.error) || 'sin respuesta');
-    APROB = d.pendientes; pintarAprobaciones(d.resueltas || []);
+    APROB = d.pendientes; pintarAprobaciones(d.resueltas || []); pintarCashea(d.cashea || []);
   }).catch(function(e) {
     document.getElementById('aprobBox').innerHTML = '<div class="section"><div class="stitle">Por aprobar</div><div class="aviso">No se pudo cargar (' + escHtml(e.message) + '). <a href="#" onclick="cargarAprobaciones();return false">Reintentar</a></div></div>';
   });
@@ -987,6 +990,16 @@ function pintarAprobaciones(hechas) {
   if (hechas.length) h += '<details><summary style="padding:10px 0;cursor:pointer;font-size:13px">Ultimas resueltas</summary>' + hechas.map(function(a) {
     return '<div style="font-size:13px;padding:6px 0">' + escHtml(a.fecha) + ' · ' + escHtml(a.cliente) + ' · ' + usd(a.total) + ' · <b>' + escHtml(a.estado) + '</b> por ' + escHtml(a.por) + '</div>'; }).join('') + '</details>';
   el.innerHTML = h + '</div>';
+}
+function pintarCashea(l) {
+  var el = document.getElementById('casheaBox'), faltan = l.filter(function(x) { return x.pendiente; }).length;
+  if (!l.length) { el.innerHTML = ''; return; }
+  el.innerHTML = '<div class="section"' + (faltan ? ' style="border:1.5px solid var(--red)"' : '') + '><div class="stitle"' + (faltan ? ' style="color:var(--red)"' : '') + '>Pagos de Cashea' + (faltan ? ' · ' + faltan + ' por liquidar' : '') + '</div>' +
+    l.map(function(x) {
+      var bs = 'Bs ' + x.monto.toLocaleString('es-VE', {minimumFractionDigits:2, maximumFractionDigits:2});
+      return '<div style="padding:8px 0;font-size:14px"><b>' + bs + '</b> · ref ' + escHtml(x.ref) + ' · ' + escHtml(x.fecha) + '<br>' +
+        (x.pendiente ? '<span style="color:var(--red)">No se liquido solo: ' + escHtml(x.motivo || 'en proceso') + '</span>' : 'Liquidado automaticamente: nota ' + escHtml(x.notas)) + '</div>'; }).join('') +
+    (faltan ? '<a href="boparts_dinero.html" class="tab on" style="display:block;text-align:center;margin-top:8px;padding:12px;text-decoration:none">Liquidar en Dinero</a>' : '') + '</div>';
 }
 function resolverAprob(i, dec, btn) {
   var a = APROB[i], com = '';
