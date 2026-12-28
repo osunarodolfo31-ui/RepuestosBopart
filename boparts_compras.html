@@ -1,7 +1,9 @@
 <!DOCTYPE html>
 <!--
   Repuesto BoParts — boparts_compras.html
-  VERSION: v3.5 (2026-12-06) | build 2026-12-23.1 | requiere Apps Script v28.36
+  VERSION: v3.6 (2026-12-28) | build 2026-12-28.1 | requiere Apps Script v28.42
+  v3.6: "Por costear" pide el PIN PERSONAL del socio y lo comprueba el servidor. Se quito el PIN compartido.
+  VERSION anterior: v3.5 (2026-12-06) | build anterior | requiere Apps Script v28.36
   v3.5: IMPORTAR LA NOTA DEL PROVEEDOR (PDF o Excel). Boton "Importar nota del proveedor": lee el documento en el
   telefono, saca cantidad, codigo/descripcion y costo de cada linea (solo acepta las que cuadran cantidad x precio =
   total), y las cruza con nuestra lista: lo aprendido de ese proveedor, el codigo exacto o el nombre mas parecido.
@@ -417,7 +419,7 @@ select option{background:#1E1E1E;color:var(--ink)}
   </div>
 </div>
 
-<script src="boparts_sesion.js?v=2026-12-23.1"></script>
+<script src="boparts_sesion.js?v=2026-12-28.1"></script>
 <script>
 
 
@@ -432,7 +434,7 @@ function sellarVersion(d) {
 }
 function txt_(v) { return v == null ? '' : String(v); }
 var CLOUD = 'c7jufi9v', PRESET = 'boparts_productos';
-var APP_VERSION = 'v3.5';
+var APP_VERSION = 'v3.6';
 
 var PRODUCTS = [], PROVEEDORES = [], lineas = [], provSel = null, fotoUrl = '', FOTOS = [], NUM_LINEA = 0;
 var idCompraActual = '';   // se mantiene entre reintentos de la MISMA recepcion
@@ -937,8 +939,6 @@ function renderLineas() {
 // ============================================================
 // COSTEO (v2): solo socios. Aqui se ponen los costos y se define como se paga.
 // ============================================================
-var PIN_HASH_SOCIOS = 911136;
-function hashPin(t) { var h = 5381; for (var i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h % 1000000; }
 var PENDIENTES = [], costeando = null, DIAS_PROV = {};
 // El formulario del costeo se guarda aparte: pintarCosteo() rehace el HTML y antes borraba lo elegido.
 var FCOS = {cond:'CONTADO', dias:0, met:'', quien:'', doc:'', iva:'', control:''};
@@ -965,11 +965,11 @@ var MARGEN = 50;   // % sobre el costo que se propone por defecto
 
 function verTab(t) {
   var cos = t === 'costear';
-  if (cos) {
-    var pin = prompt('PIN de socios para ver y poner costos:');
-    if (pin === null) return;
-    if (hashPin(String(pin).trim()) !== PIN_HASH_SOCIOS) { toast('PIN incorrecto', 'err'); return; }
-  }
+  // v3.6: PIN personal del socio, revisado por el servidor
+  if (cos) { verificarPinSocio('Para ver y poner costos').then(function(n) { if (n) mostrarTab(true); }); return; }
+  mostrarTab(false);
+}
+function mostrarTab(cos) {
   document.getElementById('tabRec').classList.toggle('on', !cos);
   document.getElementById('tabCos').classList.toggle('on', cos);
   document.getElementById('paneRecibir').style.display = cos ? 'none' : 'block';

@@ -1,7 +1,9 @@
 <!DOCTYPE html>
 <!--
   Repuesto BoParts — boparts_gerencia.html
-  VERSION: v4.5 (2026-12-22) | build 2026-12-23.1 | requiere Apps Script v28.40
+  VERSION: v4.6 (2026-12-28) | build 2026-12-28.1 | requiere Apps Script v28.42
+  v4.6: al volver a la pantalla se pide el PIN PERSONAL del socio y lo comprueba el servidor. Se quito el PIN compartido.
+  VERSION anterior: v4.5 (2026-12-22) | build anterior | requiere Apps Script v28.40
   v4.5: aviso de Cashea: lo que se liquido solo con el correo del banco y lo que no cuadro y hay que hacer en Dinero.
   VERSION anterior: v4.4 (2026-12-22) | build 2026-12-22.2 | requiere Apps Script v28.39
   v4.4: POR APROBAR. Arriba de todo salen los descuentos sobre lo permitido y las ventas a socio que registro un vendedor,
@@ -473,9 +475,9 @@ select option{background:#1E1E1E;color:var(--ink)}
     <img src="logo-header.png" alt="BoParts" style="height:52px;width:auto;margin-bottom:6px">
     <div class="pintit">Solo socios</div>
     <div class="pinsub">Esta seccion muestra costos, margenes y resultados.</div>
-    <input type="password" id="pinInput" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="PIN" autocomplete="off">
+    <input type="password" id="pinInput" inputmode="numeric" pattern="[0-9]*" placeholder="Tu PIN personal" autocomplete="off">
     <div class="pinerr" id="pinErr"></div>
-    <button class="nbtn nbtn-p" onclick="validarPin()">Entrar</button>
+    <button class="nbtn nbtn-p" id="pinBtn" onclick="validarPin()">Entrar</button>
     <a class="pinsalir" href="index.html">Volver a la lista de precios</a>
   </div>
 </div>
@@ -556,8 +558,8 @@ select option{background:#1E1E1E;color:var(--ink)}
   </div>
 </div>
 
-<script src="boparts_sesion.js?v=2026-12-23.1"></script>
-<script src="boparts_clientes.js?v=2026-12-23.1"></script>
+<script src="boparts_sesion.js?v=2026-12-28.1"></script>
+<script src="boparts_clientes.js?v=2026-12-28.1"></script>
 <script>
 
 
@@ -570,31 +572,21 @@ function sellarVersion(d) {
   if (t) t.textContent = 'app ' + APP_VERSION + ' \u00b7 script ' + VER_SCRIPT;
   return d;
 }
-var APP_VERSION = 'v4.5';
+var APP_VERSION = 'v4.6';
 var TASA = parseFloat(localStorage.getItem('motoauto_tasa') || '0');
 var periodo = 'hoy', DATA = null;
 
-// ---- PIN de socios ----------------------------------------------------------
-// El PIN no se guarda en el archivo: solo este numero, que se calcula a partir de el.
-// Para cambiarlo: abre la app, escribe en la barra del navegador  javascript:alert(hash('NUEVOPIN'))
-// (o usa la consola del navegador) y pega el numero que salga aqui. Anota el PIN nuevo aparte.
-// Referencia: hash('1234')=881665, hash('0000')=845765.
-var PIN_HASH = 911136;              // PIN actual: 2610
-// El PIN se pide siempre: si alguien toma el telefono de un socio, no debe ver costos ni resultados.
-function hash(t) {
-  var h = 5381;
-  for (var i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
-  return h % 1000000;
-}
-function sesionValida() { return false; }   // nunca se recuerda
+// ---- PIN de socios (v4.6) ---------------------------------------------------
+// Aqui no hay ningun PIN ni nada para calcularlo: se manda al servidor, que comprueba el PIN personal del socio.
 function validarPin() {
-  var v = document.getElementById('pinInput').value.trim();
-  if (hash(v) !== PIN_HASH) {
-    document.getElementById('pinErr').textContent = 'PIN incorrecto';
-    document.getElementById('pinInput').value = '';
-    return;
-  }
-  abrirGerencia();
+  var pi = document.getElementById('pinInput'), er = document.getElementById('pinErr'), bt = document.getElementById('pinBtn');
+  var v = pi.value.trim();
+  if (bt.disabled) return;
+  if (!v) { er.textContent = 'Escribe tu PIN'; return; }
+  bt.disabled = true; bt.textContent = 'Revisando...'; er.textContent = '';
+  comprobarPinSocio(v).then(function() { pi.value = ''; abrirGerencia(); }, function(e) {
+    pi.value = ''; er.textContent = e.message === 'SESION' ? 'Tu sesion vencio. Entra otra vez.' : e.message;
+  }).then(function() { bt.disabled = false; bt.textContent = 'Entrar'; });
 }
 function abrirGerencia() {
   document.getElementById('pinov').classList.add('off');
@@ -1614,12 +1606,11 @@ function closeNav() {
   document.getElementById('navOv').classList.remove('open');
 }
 
-if (sesionValida()) abrirGerencia();
-else {
+(function() {
   var pi = document.getElementById('pinInput');
   pi.addEventListener('keydown', function(e) { if (e.key === 'Enter') validarPin(); });
   setTimeout(function() { pi.focus(); }, 250);
-}
+})();
 
 // ============================================================
 // LIQUIDACION DE ALIADOS (v2.6)

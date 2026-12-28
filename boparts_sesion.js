@@ -29,6 +29,46 @@
   document.body.appendChild(d.firstElementChild);
 })();
 
+/* ===================== v28.42 — PIN PERSONAL DE UN SOCIO =====================
+   Reemplaza al PIN compartido que estaba escrito en las paginas. Aqui no se compara nada: se pide y se manda al
+   servidor, que es quien sabe de quien es. pedirPinSocio devuelve el PIN escrito, o null si se cancela.
+   verificarPinSocio ademas lo comprueba y devuelve el nombre del socio, o null si se cancela. */
+function pedirPinSocio(texto, revisar) {
+  return new Promise(function(listo) {
+    var d = document.createElement('div');
+    d.className = 'login open'; d.id = 'pinSocioBox'; d.style.zIndex = '9990';
+    d.innerHTML = '<div class="logincard"><div class="loginlogo">PIN de socio</div><div class="loginsub"></div>' +
+      '<div class="lgf"><label>Tu PIN personal</label><input type="password" id="psPin" inputmode="numeric" autocomplete="off"></div>' +
+      '<button class="lgbtn" id="psOk">Autorizar</button>' +
+      '<button class="lgbtn" id="psNo" style="background:none;color:var(--ink-soft)">Cancelar</button><div class="lgerr" id="psErr"></div></div>';
+    d.querySelector('.loginsub').textContent = texto || '';
+    document.body.appendChild(d);
+    var pin = d.querySelector('#psPin'), si = d.querySelector('#psOk'), err = d.querySelector('#psErr'), cerrado = false;
+    function fin(v) { if (cerrado) return; cerrado = true; if (d.parentNode) d.parentNode.removeChild(d); listo(v); }
+    function ok() {
+      var v = pin.value.trim();
+      if (si.disabled) return;
+      if (!v) { err.textContent = 'Escribe tu PIN'; pin.focus(); return; }
+      if (!revisar) { fin(v); return; }
+      si.disabled = true; si.textContent = 'Revisando...'; err.textContent = '';
+      revisar(v).then(fin, function(e) {
+        if (e.message === 'SESION') { fin(null); return; }
+        si.disabled = false; si.textContent = 'Autorizar'; err.textContent = e.message; pin.value = ''; if (!cerrado) pin.focus();
+      });
+    }
+    si.onclick = ok; d.querySelector('#psNo').onclick = function() { fin(null); };
+    pin.addEventListener('keydown', function(e) { if (e.key === 'Enter') ok(); });
+    pin.focus();
+  });
+}
+function comprobarPinSocio(pin) {
+  return fetch(SCRIPT_URL_SESION, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
+                                   body:JSON.stringify({tipo:'verificar_pin', pinSocio:pin})})
+    .then(leerJSON, function() { throw new Error('Sin conexion. Intenta otra vez.'); })
+    .then(function(d) { if (!d || !d.ok) throw new Error((d && d.error) || 'No se pudo revisar el PIN'); return d.nombre; });
+}
+function verificarPinSocio(texto) { return pedirPinSocio(texto, comprobarPinSocio); }
+
 /* ===================== SESION (bloque D) — identico en todas las pantallas =====================
    Mientras CONFIG!B15 sea NO, nada de esto se activa y la pantalla funciona como siempre.       */
 var SES_KEY = 'boparts_sesion';
@@ -428,7 +468,7 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
    version.json dice cual es la buena, y si no coinciden aparece una barra con un boton que borra la
    cache y recarga. Nadie tiene que saber que es "borrar cache".
    Ademas, todo enlace entre pantallas lleva ?v=BUILD: moverse por el menu ya no trae copias viejas. */
-var BUILD = '2026-12-23.1';
+var BUILD = '2026-12-28.1';
 (function() {
   var intentos = 0;
   function sellarEnlaces() {

@@ -1,7 +1,9 @@
 <!DOCTYPE html>
 <!--
   Repuesto BoParts — boparts_devoluciones.html
-  VERSION: v2.1 (2026-11-23) | build 2026-12-23.1 | requiere Apps Script v28.6
+  VERSION: v2.2 (2026-12-28) | build 2026-12-28.1 | requiere Apps Script v28.42
+  v2.2: devolver, cambiar y anular piden el PIN PERSONAL del socio; el servidor lo comprueba y ese socio queda como quien autorizo.
+  VERSION anterior: v2.1 (2026-11-23) | build anterior | requiere Apps Script v28.6
   v2.1: al registrar un cambio o devolucion aparece el mensaje corto para WhatsApp (devuelve, se lleva, diferencia
   en $ y Bs, como se pago o devolvio, motivo) con botones Copiar mensaje y Enviar por WhatsApp.
   VERSION anterior: v2.0 (2026-11-02) | build 2026-11-22.3 | requiere Apps Script v28.6
@@ -313,7 +315,7 @@ select option{background:#1E1E1E;color:var(--ink)}
   </div>
 </div>
 
-<script src="boparts_sesion.js?v=2026-12-23.1"></script>
+<script src="boparts_sesion.js?v=2026-12-28.1"></script>
 <script>
 
 
@@ -327,20 +329,18 @@ function sellarVersion(d) {
   return d;
 }
 function txt_(v) { return v == null ? '' : String(v); }
-var APP_VERSION = 'v2.1';
+var APP_VERSION = 'v2.2';
 var SALIDAS = [];
-var PIN_HASH_SOCIOS = 911136;      // mismo PIN de Gerencia
 var PLAZO_DIAS = 5;                // maximo acordado para aceptar un cambio
 var TASA = parseFloat(localStorage.getItem('motoauto_tasa') || '0');
 var NOTA = null, PRODUCTS = [], sel = {}, nuevas = [];
 // El formulario se guarda aparte del HTML: render() reconstruye la pantalla y antes borraba lo escrito.
-var FORM = {res:'PAGO_MOVIL', met:'', sal:'', aut:'', cli:'', motivo:''};
+var FORM = {res:'PAGO_MOVIL', met:'', sal:'', cli:'', motivo:''};
 function guardarForm() {
   var g = function(id) { var e = document.getElementById(id); return e ? e.value : undefined; };
   var r = g('selRes'); if (r !== undefined) FORM.res = r;
   var m = g('selMet'); if (m !== undefined) FORM.met = m;
   var sl = g('selSal'); if (sl !== undefined) FORM.sal = sl;
-  var a = g('selAut'); if (a !== undefined) FORM.aut = a;
   var c = g('inCli'); if (c !== undefined) FORM.cli = c;
   var mo = g('inMotivo'); if (mo !== undefined) FORM.motivo = mo;
 }
@@ -378,14 +378,6 @@ function notaDeUrl() {
 function alEntrar() { cargarProductos(); cargarMetodosDev(); notaDeUrl(); }
 revisarSesion(function() { cargarProductos(); cargarMetodosDev(); notaDeUrl(); });
 
-function hashPin(t) { var h = 5381; for (var i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h % 1000000; }
-function pedirPin() {
-  var pin = prompt('PIN de socios: solo Rodolfo o Javier autorizan devoluciones');
-  if (pin === null) return false;
-  if (hashPin(String(pin).trim()) !== PIN_HASH_SOCIOS) { toast('PIN incorrecto', 'err'); return false; }
-  return true;
-}
-
 function buscar() {
   var n = parseInt(document.getElementById('inNota').value) || 0;
   if (!n) { toast('Escribe el numero de nota', 'err'); return; }
@@ -399,7 +391,7 @@ function buscar() {
       catch (e) { throw new Error('El script no respondio datos (devolvio una pagina). Revisa que Apps Script este en v19.2 y desplegado como Nueva version.'); }
       if (!d || !d.ok) throw new Error(d && d.error ? d.error : 'sin respuesta');
       NOTA = d; sel = {}; nuevas = [];
-      FORM = {res:'PAGO_MOVIL', met:'', aut:FORM.aut, cli:d.cliente || '', motivo:''};
+      FORM = {res:'PAGO_MOVIL', met:'', cli:d.cliente || '', motivo:''};
       var tarde = d.dias > PLAZO_DIAS;
       document.getElementById('notaInfo').innerHTML =
         '<div class="cominfo' + (tarde ? ' warn' : '') + '">NE-' + ('000' + d.nota).slice(-4) + ' del ' + fechaES(d.fecha) +
@@ -457,11 +449,9 @@ function render() {
       '<option value="CREDITO_A_FAVOR"' + (FORM.res === 'CREDITO_A_FAVOR' ? ' selected' : '') + '>Dejar como saldo a favor del cliente</option></select></div>' +
       '<div class="field"><label>Si se le devuelve dinero, sale por *</label><select id="selSal" onchange="guardarForm()">' + opcionesSalida() + '</select></div>';
   }
-  h += '<div class="row2"><div class="field"><label>Autoriza *</label><select id="selAut" onchange="guardarForm()"><option value="">Seleccionar...</option>' +
-    '<option' + (FORM.aut === 'Rodolfo Osuna' ? ' selected' : '') + '>Rodolfo Osuna</option>' +
-    '<option' + (FORM.aut === 'Javier Boves' ? ' selected' : '') + '>Javier Boves</option></select></div>' +
-    '<div class="field"><label>Cliente</label><input type="text" id="inCli" placeholder="Nombre" oninput="guardarForm()" value="' + escHtml(FORM.cli || NOTA.cliente || '') + '"></div></div>' +
+  h += '<div class="field"><label>Cliente</label><input type="text" id="inCli" placeholder="Nombre" oninput="guardarForm()" value="' + escHtml(FORM.cli || NOTA.cliente || '') + '"></div>' +
     '<div class="field"><label>Motivo *</label><input type="text" id="inMotivo" placeholder="Se equivoco de modelo, no le sirvio..." oninput="guardarForm()" value="' + escHtml(FORM.motivo) + '"></div>' +
+    '<div class="cominfo">Autoriza el socio que ponga su PIN personal.</div>' +
     '<button class="nbtn nbtn-p" onclick="guardar()">Registrar ' + (nuevas.length ? 'cambio' : 'devolucion') + '</button></div>';
 
   // v1.8: anular la venta completa (prueba, duplicada, venta que no ocurrio). Reemplaza el borrar filas a mano.
@@ -481,9 +471,12 @@ function anularVenta() {
   var motivo = (document.getElementById('inMotivoAnular').value || '').trim();
   if (motivo.length < 5) { toast('Escribe por que se anula', 'err'); return; }
   if (!confirm('Anular COMPLETA la nota NE-' + ('000' + NOTA.nota).slice(-4) + '?\n\nSe quita de ventas, inventario, deudas y comisiones. Queda copia en VENTAS_ANULADAS.')) return;
-  if (!pedirPin()) return;
+  pedirPinSocio('Para anular la nota NE-' + ('000' + NOTA.nota).slice(-4)).then(function(pin) { if (pin) enviarAnulacion(motivo, pin); });
+}
+function enviarAnulacion(motivo, pin) {
+  toast('Anulando...', 'ok');
   fetch(SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
-                     body:JSON.stringify({tipo:'anular_venta', idVenta:NOTA.idVenta, nota:NOTA.nota, motivo:motivo})})
+                     body:JSON.stringify({tipo:'anular_venta', idVenta:NOTA.idVenta, nota:NOTA.nota, motivo:motivo, pinSocio:pin})})
     .then(function(r) { return r.text(); })
     .then(function(t) {
       var d; try { d = JSON.parse(t); } catch (e) { throw new Error('El script respondio: ' + t.replace(/<[^>]+>/g, ' ').slice(0, 90)); }
@@ -554,8 +547,7 @@ function guardar() {
   var devueltas = [];
   NOTA.lineas.forEach(function(l, i) { if (sel[i] > 0) devueltas.push({codigo:l.codigo, producto:l.producto, cantidad:sel[i], precio:l.precio, costo:l.costo}); });
   if (!devueltas.length) { toast('Indica que producto devuelve', 'err'); return; }
-  var aut = document.getElementById('selAut').value, motivo = document.getElementById('inMotivo').value.trim();
-  if (!aut) { toast('Indica quien autoriza', 'err'); return; }
+  var motivo = document.getElementById('inMotivo').value.trim();
   if (!motivo) { toast('Escribe el motivo', 'err'); return; }
 
   var devUSD = devueltas.reduce(function(a, l) { return a + l.cantidad * l.precio; }, 0);
@@ -576,19 +568,25 @@ function guardar() {
     }
   } else res = 'SIN_DIFERENCIA';
 
-  if (!pedirPin()) return;
-
   var now = new Date();
   var payload = {
     tipo:'devolucion', nota:NOTA.nota, idVenta:NOTA.idVenta,
     fecha:now.toLocaleDateString('es-VE'), hora:now.toLocaleTimeString('es-VE', {hour:'2-digit', minute:'2-digit'}),
-    cliente:document.getElementById('inCli').value.trim(), rif:NOTA.rif || '', autorizadoPor:aut, motivo:motivo,
+    cliente:document.getElementById('inCli').value.trim(), rif:NOTA.rif || '', motivo:motivo,
     resolucion:res, metodo:met ? met.metodo : '', banco:met ? met.banco : '', tasa:TASA,
     devueltas:devueltas, nuevas:nuevas
   };
-  fetch(SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:JSON.stringify(payload)})
+  pedirPinSocio('Para autorizar ' + (nuevas.length ? 'este cambio' : 'esta devolucion')).then(function(pin) { if (pin) enviarDev(payload, pin, met, dif, res); });
+}
+function enviarDev(payload, pin, met, dif, res) {
+  var devueltas = payload.devueltas, motivo = payload.motivo;
+  payload.pinSocio = pin;
+  var cuerpo = JSON.stringify(payload); delete payload.pinSocio;
+  toast('Registrando...', 'ok');
+  fetch(SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:cuerpo})
     .then(function(r) { return r.text(); })
     .then(function(t) { var d; try { d = JSON.parse(t); } catch (e) { throw new Error('El script respondio: ' + t.replace(/<[^>]+>/g, ' ').slice(0, 90)); } 
+      if (d && d.sesion) { olvidarSesion(); mostrarLogin(); throw new Error('tu sesion vencio, entra otra vez'); }
       if (!d || !d.ok) throw new Error(d && d.error ? d.error : 'no se guardo');
       toast('Registrado: ' + (nuevas.length ? 'cambio' : 'devolucion') + ' #' + d.num, 'ok');
       // v2.1 — mensaje corto para WhatsApp, igual que al terminar una venta
