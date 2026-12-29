@@ -1,7 +1,11 @@
 <!DOCTYPE html>
 <!--
   Repuesto BoParts — boparts_ventas.html
-  VERSION: v15.17 (2026-12-22) | build 2026-12-28.1 | requiere Apps Script v28.39
+  VERSION: v15.18 (2026-12-28) | build 2026-12-28.2 | requiere Apps Script v28.39
+  v15.18: CUENTA JURIDICA = FACTURA. Si alguna forma de pago entra a la cuenta juridica (CUENTAS_JURIDICAS), la factura se
+  enciende sola. Al quitar ese pago se apaga, salvo que se haya encendido a mano. Se puede apagar a mano, con aviso.
+  Una factura ya no puede salir a nombre de "Particular".
+  VERSION anterior: v15.17 (2026-12-22) | requiere Apps Script v28.39
   v15.17: AVISAR EN VEZ DE BLOQUEAR. Un descuento o redondeo mayor a lo permitido se confirma con un motivo, se registra y
   queda por aprobar en Gerencia. La venta a socio ya no pide PIN: el vendedor la registra sin ver el costo, va a la cuenta
   del socio y tambien queda por aprobar. El credito sin permiso o sobre el limite sigue pidiendo el PIN de un socio.
@@ -295,7 +299,7 @@ select option{background:#1E1E1E;color:var(--ink)}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
-<script src="boparts_pdf.js?v=2026-12-28.1"></script>
+<script src="boparts_pdf.js?v=2026-12-28.2"></script>
 </head>
 <body>
 
@@ -627,8 +631,8 @@ select option{background:#1E1E1E;color:var(--ink)}
   </div>
 </div>
 
-<script src="boparts_sesion.js?v=2026-12-28.1"></script>
-<script src="boparts_clientes.js?v=2026-12-28.1"></script>
+<script src="boparts_sesion.js?v=2026-12-28.2"></script>
+<script src="boparts_clientes.js?v=2026-12-28.2"></script>
 <script>
 
 
@@ -644,7 +648,7 @@ function sellarVersion(d) {
   if (t) t.textContent = 'app ' + APP_VERSION + ' \u00b7 script ' + VER_SCRIPT;
   return d;
 }
-var APP_VERSION = 'v15.17';
+var APP_VERSION = 'v15.18';
 var TASA        = parseFloat(localStorage.getItem('motoauto_tasa') || '0');
 var TASA_ORIGEN = TASA ? 'guardada' : 'ninguna';
 
@@ -1094,6 +1098,7 @@ function updateTotals() {
   if (aliadoSel) updateComPrev();
   pintarCashea();
   pintarRedondeo();
+  revisarJuridica();
 }
 
 // ============================================================
@@ -1300,7 +1305,7 @@ function onMet(id) {
   for (var i = 0; i < pagos.length; i++) { if (pagos[i].id === id) { pago = pagos[i]; break; } }
   if (!pago) return;
   var monSel = document.getElementById('mon_' + id);
-  if (isNaN(idx) || idx < 0) { pago.metodoData = null; if (monSel) { monSel.disabled = false; monSel.style.opacity = ''; } return; }
+  if (isNaN(idx) || idx < 0) { pago.metodoData = null; if (monSel) { monSel.disabled = false; monSel.style.opacity = ''; } revisarJuridica(); return; }
   var m = METODOS[idx];
   pago.metodoData = m;
   monSel.value = m.moneda;
@@ -1469,9 +1474,26 @@ function crearClienteVenta() {
 // ============================================================
 // Facturar: decide si la venta lleva IVA y si se puede emitir factura fiscal.
 var FACTURAR = false;
+// v15.18 — cuentas a nombre de BOSC SUPPLY. Lo que entra aqui (y lo de Cashea, que liquida aqui) va con factura.
+var CUENTAS_JURIDICAS = /BANCRECER|CASHEA/i;
+var JUR_ANTES = false, FACT_AUTO = false;
+function esJuridica(m) { return !!m && !m.credito && CUENTAS_JURIDICAS.test((m.banco || '') + ' ' + (m.label || '')); }
+function hayJuridica() { return !modoSocio && pagos.some(function(p) { return esJuridica(p.metodoData); }); }
+function revisarJuridica() {
+  var hay = hayJuridica();
+  if (hay !== JUR_ANTES) {                    // solo al cambiar: si el vendedor la apago a mano, no se le vuelve a encender
+    JUR_ANTES = hay;
+    if (hay && !FACTURAR) { toggleFacturar(); FACT_AUTO = true; toast('Va a la cuenta juridica: se enciende la factura', 'ok'); }
+    else if (!hay && FACT_AUTO && FACTURAR && !CASHEA_ON) toggleFacturar();
+  }
+  var fs = document.getElementById('factSub');
+  if (!hay && fs && FACTURAR) fs.textContent = 'IVA 16% incluido en el precio: el total no cambia';
+  if (hay && fs) fs.textContent = FACTURAR ? 'Cuenta juridica: va con factura. IVA 16% incluido, el total no cambia'
+                                           : 'Ojo: el pago entra a la cuenta juridica y va SIN factura';
+}
 function toggleFacturar() {
   if (CASHEA_ON && FACTURAR) { toast('Una venta con Cashea siempre va con factura', 'err'); return; }
-  FACTURAR = !FACTURAR;
+  FACTURAR = !FACTURAR; FACT_AUTO = false;
   document.getElementById('factTog').classList.toggle('on', FACTURAR);
   document.getElementById('factSub').textContent = FACTURAR
     ? 'IVA 16% incluido en el precio: el total no cambia'
@@ -1871,6 +1893,7 @@ function guardarVenta() {
   }
   // Validaciones: primero el cliente, que es obligatorio en toda venta
   if (!modoSocio && !clienteVenta) { toast('Toda venta lleva cliente: buscalo o registralo arriba', 'err'); irACliente(); return; }
+  if (FACTURAR && !modoSocio && esParticular(clienteVenta)) { toast('Una factura no puede ir a nombre de Particular: elige o registra al cliente con su cedula', 'err'); irACliente(); return; }
   if (FACTURAR && !modoSocio && !(clienteVenta && clienteVenta.rif)) { toast('Para facturar hace falta la cedula o RIF del cliente', 'err'); irACliente(); return; }
   if (FACTURAR && (!TASA_BCV || TASA_BCV < 1)) { toast('Sin tasa BCV no se puede facturar. La carga un socio en Gerencia.', 'err'); return; }
   // v15.10: la factura lleva el domicilio del cliente: se pide ANTES de registrar, no despues desde Gerencia.
@@ -2155,7 +2178,7 @@ function resetAll() {
   CASHEA_ON = false; CAS_INI = '';
   var ct = document.getElementById('casTog'); if (ct) ct.classList.remove('on');
   var cb = document.getElementById('casBox'); if (cb) cb.style.display = 'none';
-  FACTURAR = false;
+  FACTURAR = false; FACT_AUTO = false; JUR_ANTES = false;
   var ft = document.getElementById('factTog'); if (ft) ft.classList.remove('on');
   var fs = document.getElementById('factSub'); if (fs) fs.textContent = 'Apagado: nota de entrega, sin IVA';
   var cf = document.getElementById('cliVtaForm'); if (cf) cf.style.display = 'none';
